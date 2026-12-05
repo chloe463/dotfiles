@@ -57,7 +57,8 @@ bash claude/test_statusline.sh                       # visual check of the statu
 ```
 
 CI (`.github/workflows/ci.yml`) runs typecheck, `bun test`, the runok rule tests, the
-create-worktree test on ubuntu and macOS, sheldon, and stow against an empty `$HOME`.
+create-worktree test on ubuntu and macOS, sheldon, and stow against an empty `$HOME`
+(the same job checks `bootstrap`'s syntax with macOS's `/bin/bash`).
 The `brew install` job only runs when `Brewfile.shared` changes.
 `scripts/nvim_config.test.ts` runs only locally (it needs `nvim` and the plugins from
 `lazy-lock.json`) and is skipped in CI.
