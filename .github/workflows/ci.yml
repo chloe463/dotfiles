@@ -64,6 +64,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+      # bootstrap runs on a fresh Mac, so check it with macOS's own bash 3.2.
+      - name: Check bootstrap syntax
+        run: /bin/bash -n bootstrap
       - name: Install stow
         run: brew install stow
       - name: Test setup scripts
