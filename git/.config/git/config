@@ -32,7 +32,6 @@
     pl = !git pull && git submodule update --init
     graph = log --oneline --graph --decorate=full
     push-f = push --force-with-lease
-    merge = merge --no-ff
     sw = switch
     rs = restore
     # c.f. https://qiita.com/awakia/items/4c599ebe29a8b2b6ca27#git%E3%81%AE%E8%A8%AD%E5%AE%9A
