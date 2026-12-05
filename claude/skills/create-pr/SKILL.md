@@ -189,7 +189,7 @@ Just implements the feature without explaining motivation
 
 - PR description should be self-contained and explain the context
 - Assume reviewers may not have full context of discussions
-- Link to related issues if applicable: `Closes #123`, `Relates to #456`
+- Link to related issues if applicable: `Refs #123`. Use a closing keyword (`Closes #123`) only when the repository is owned by `chloe463` or the issue was opened by `chloe463` (same rule as the `commit` skill)
 - For large PRs, consider breaking into smaller, focused PRs
 - Each PR should ideally address one logical feature or fix
 - Always respect project-specific PR templates when they exist

@@ -98,7 +98,7 @@ Indicates the affected area when applicable:
 ### Footer (Optional)
 
 - Breaking changes: `BREAKING CHANGE: description`
-- Issue references: `Closes #123`, `Fixes #456`
+- Issue references: `Refs #123` by default. A closing keyword (`Closes #123`, `Fixes #456`, `Resolves ...`) closes the issue on merge, so use one only when the repository is owned by `chloe463` or the issue was opened by `chloe463`. Otherwise closing is left to the user. The PreToolUse guard denies closing keywords that don't meet this
 
 ## Examples
 
@@ -110,7 +110,7 @@ feat(auth): add JWT token refresh mechanism
 Implements automatic token refresh before expiration.
 Reduces authentication errors and improves UX.
 
-Closes #234
+Refs #234
 ```
 
 ```bash
