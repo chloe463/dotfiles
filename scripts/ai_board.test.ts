@@ -2,6 +2,7 @@ import { expect, describe, it } from 'bun:test';
 import {
   classify,
   countUncheckedTestPlanItems,
+  dataIfOnlyNotFound,
   findPlanFile,
   parseArgs,
   parsePlan,
@@ -239,5 +240,27 @@ describe('parseArgs', () => {
     [['--bogus']],
   ])('rejects %p', (args) => {
     expect(() => parseArgs(args)).toThrow();
+  });
+});
+
+describe('dataIfOnlyNotFound', () => {
+  // The shape gh prints for `pr1: pullRequest(number: 213) pr2: pullRequest(number: 99999)`.
+  const notFound = JSON.stringify({
+    data: { repository: { pr1: { number: 213 }, pr2: null } },
+    errors: [{ type: 'NOT_FOUND', path: ['repository', 'pr2'], message: 'Could not resolve to a PullRequest' }],
+  });
+
+  it('keeps the data of the PRs that exist', () => {
+    expect(dataIfOnlyNotFound<object>(notFound)).toEqual({ repository: { pr1: { number: 213 }, pr2: null } });
+  });
+
+  it.each([
+    ['another error type', JSON.stringify({ data: { repository: null }, errors: [{ type: 'FORBIDDEN' }] })],
+    ['NOT_FOUND mixed with another error', JSON.stringify({ data: {}, errors: [{ type: 'NOT_FOUND' }, { type: 'RATE_LIMITED' }] })],
+    ['no data', JSON.stringify({ errors: [{ type: 'NOT_FOUND' }] })],
+    ['no errors', JSON.stringify({ data: {} })],
+    ['non-JSON output', 'gh: HTTP 502'],
+  ])('gives up on %s', (_name, stdout) => {
+    expect(dataIfOnlyNotFound(stdout)).toBeUndefined();
   });
 });
