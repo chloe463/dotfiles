@@ -3,13 +3,9 @@ set -euo pipefail
 
 readonly HERDR_HOOK="${HOME}/.claude/hooks/herdr-agent-state.sh"
 
-# SessionStart hook stdout is injected into the model's context, so the
-# fallback guidance below goes to stderr instead of spamming every session
-# for users who don't have herdr installed.
+# Installed by `herdr integration install claude`. Without it there is nothing
+# to report; a hint printed here would not be seen, since Claude Code discards
+# the stderr of a hook that exits 0.
 if [[ -f "${HERDR_HOOK}" ]]; then
   bash "${HERDR_HOOK}" session
-elif command -v herdr >/dev/null 2>&1; then
-  echo "Please run 'herdr integration install claude' first." >&2
-else
-  echo "herdr is not installed in this machine. Please install it by running 'brew install herdr'" >&2
 fi
