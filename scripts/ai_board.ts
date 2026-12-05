@@ -166,6 +166,30 @@ function graphql<T>(query: string): T {
   return JSON.parse(gh(['api', 'graphql', '-f', `query=${query}`])).data as T;
 }
 
+// `gh api graphql` exits 1 when any field fails, even though the other fields'
+// data is printed. Returns that data when every error is NOT_FOUND (a field
+// resolved to null), and undefined otherwise.
+export function dataIfOnlyNotFound<T>(stdout: string): T | undefined {
+  try {
+    const { data, errors } = JSON.parse(stdout);
+    const onlyNotFound = Array.isArray(errors) && errors.length > 0 && errors.every((e) => e?.type === 'NOT_FOUND');
+    return onlyNotFound && data ? (data as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Like graphql(), but a field that doesn't exist resolves to null instead of
+// failing the whole query.
+function graphqlAllowingNotFound<T>(query: string): T {
+  const result = Bun.spawnSync(['gh', 'api', 'graphql', '-f', `query=${query}`], { stderr: 'pipe' });
+  const stdout = result.stdout.toString();
+  if (result.exitCode === 0) return JSON.parse(stdout).data as T;
+  const data = dataIfOnlyNotFound<T>(stdout);
+  if (data !== undefined) return data;
+  throw new Error(result.stderr.toString().trim() || 'gh api graphql failed');
+}
+
 const PULL_REQUEST_FIELDS = `
   number url title body headRefName baseRefName isDraft reviewDecision mergeable state
   reviewRequests { totalCount }
@@ -226,7 +250,8 @@ function fetchPullRequests(owner: string, name: string, since: string): { defaul
 
 // PRs the plan names but the search didn't return: merged ones count towards
 // progress, and open ones are older than the window but still part of the
-// current work, so they go on the board too.
+// current work, so they go on the board too. A number that isn't a PR (a typo,
+// an issue number) is skipped rather than hiding the whole board.
 function fetchPlanPullRequests(
   owner: string,
   name: string,
@@ -236,7 +261,7 @@ function fetchPlanPullRequests(
   const fields = numbers
     .map((number) => `pr${number}: pullRequest(number: ${number}) { ${PULL_REQUEST_FIELDS} }`)
     .join(' ');
-  const data = graphql<{ repository: Record<string, PullRequestNode | null> }>(
+  const data = graphqlAllowingNotFound<{ repository: Record<string, PullRequestNode | null> }>(
     `query { repository(owner: "${owner}", name: "${name}") { ${fields} } }`,
   );
   const nodes = Object.values(data.repository).filter((node): node is PullRequestNode => node !== null);
