@@ -4,15 +4,21 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import {
+  closingBlockedBecause,
   findClosingCommand,
-  findClosingReference,
+  findClosingReferences,
   messageSources,
+  OWNER,
   parseMessageCommand,
+  type GitHubLookup,
 } from "./block-issue-close-keywords";
 
 const noFiles = () => "";
 
-describe("findClosingReference", () => {
+// A repository and issues that belong to someone else
+const others: GitHubLookup = { repository: () => "someone/repo", issueAuthor: () => "someone" };
+
+describe("findClosingReferences", () => {
   it.each([
     "Fixes #12",
     "fix #1",
@@ -28,7 +34,7 @@ describe("findClosingReference", () => {
     "fixes owner/repo#7",
     "feat: x\n\nThis fixes #8 for good",
   ])("matches %p", (text) => {
-    expect(findClosingReference(text)).not.toBeNull();
+    expect(findClosingReferences(text)).not.toEqual([]);
   });
 
   it.each([
@@ -41,7 +47,47 @@ describe("findClosingReference", () => {
     "closes issue #12",
     "fix(api): handle null",
   ])("ignores %p", (text) => {
-    expect(findClosingReference(text)).toBeNull();
+    expect(findClosingReferences(text)).toEqual([]);
+  });
+
+  it("returns every reference with its repository and number", () => {
+    expect(findClosingReferences("Fixes #1, closes o/r#2")).toEqual([
+      { text: "Fixes #1", number: 1 },
+      { text: "closes o/r#2", repo: "o/r", number: 2 },
+    ]);
+  });
+});
+
+describe("closingBlockedBecause", () => {
+  const ref = { text: "Fixes #1", number: 1 };
+  const lookup = (author: string | null): GitHubLookup => ({ repository: () => null, issueAuthor: () => author });
+
+  it("allows any issue in a repository the owner owns, without looking up the author", () => {
+    const issueAuthor = () => {
+      throw new Error("must not be called");
+    };
+    expect(closingBlockedBecause(ref, () => `${OWNER}/dotfiles`, { repository: () => null, issueAuthor })).toBeNull();
+    expect(closingBlockedBecause({ ...ref, repo: `${OWNER.toUpperCase()}/x` }, () => null, { repository: () => null, issueAuthor })).toBeNull();
+  });
+
+  it("allows an issue the owner opened in someone else's repository", () => {
+    expect(closingBlockedBecause(ref, () => "someone/repo", lookup(OWNER))).toBeNull();
+  });
+
+  it("blocks someone else's issue in someone else's repository", () => {
+    expect(closingBlockedBecause(ref, () => "someone/repo", lookup("someone"))).toContain("opened by someone");
+  });
+
+  it("names the repository from the reference over the command's", () => {
+    const seen: string[] = [];
+    const recording: GitHubLookup = { repository: () => null, issueAuthor: (repo) => (seen.push(repo), "someone") };
+    closingBlockedBecause({ ...ref, repo: "other/x" }, () => `${OWNER}/dotfiles`, recording);
+    expect(seen).toEqual(["other/x"]);
+  });
+
+  it("blocks when GitHub can't be asked", () => {
+    expect(closingBlockedBecause(ref, () => null, lookup(OWNER))).toContain("could not be determined");
+    expect(closingBlockedBecause(ref, () => "someone/repo", lookup(null))).toContain("could not be looked up");
   });
 });
 
@@ -71,9 +117,13 @@ describe("parseMessageCommand", () => {
     });
   });
   it("recognizes gh pr create with -R", () => {
-    expect(parseMessageCommand(["gh", "-R", "o/r", "pr", "create", "-t", "t", "-b", "body"], "/r")?.sources).toEqual([
-      { kind: "text", value: "body" },
-    ]);
+    expect(parseMessageCommand(["gh", "-R", "o/r", "pr", "create", "-t", "t", "-b", "body"], "/r")).toEqual({
+      label: "pull request body",
+      dir: "/r",
+      repo: "o/r",
+      sources: [{ kind: "text", value: "body" }],
+    });
+    expect(parseMessageCommand(["gh", "pr", "create", "-b", "body", "--repo=o/r"], "/r")?.repo).toBe("o/r");
   });
   it("ignores other commands", () => {
     expect(parseMessageCommand(["git", "log", "-m"], "/r")).toBeNull();
@@ -96,7 +146,7 @@ describe("findClosingCommand", () => {
     "gh pr edit -F - <<< 'Closes #11'",
     'git add . && git commit -m "Fixes #9" && git push',
   ])("denies %p", (command) => {
-    expect(findClosingCommand(command, "/r", noFiles)).not.toBeNull();
+    expect(findClosingCommand(command, "/r", noFiles, others)).not.toBeNull();
   });
 
   it.each([
@@ -106,16 +156,44 @@ describe("findClosingCommand", () => {
     'echo "Fixes #1"',
     "cat <<EOF > notes.md\nFixes #1\nEOF\ngit commit -m x",
   ])("allows %p", (command) => {
-    expect(findClosingCommand(command, "/r", noFiles)).toBeNull();
+    expect(findClosingCommand(command, "/r", noFiles, others)).toBeNull();
+  });
+
+  it("allows closing keywords in the owner's repository", () => {
+    const own: GitHubLookup = { repository: () => `${OWNER}/dotfiles`, issueAuthor: () => "someone" };
+    expect(findClosingCommand('git commit -m "Fixes #1"', "/r", noFiles, own)).toBeNull();
+    expect(findClosingCommand('gh pr create -t t -b "Closes #2"', "/r", noFiles, own)).toBeNull();
+  });
+
+  it("checks the repository given with -R instead of the directory's", () => {
+    const own: GitHubLookup = { repository: () => `${OWNER}/dotfiles`, issueAuthor: () => "someone" };
+    expect(findClosingCommand('gh pr create -R someone/repo -t t -b "Closes #2"', "/r", noFiles, own)).toContain(
+      "someone/repo#2",
+    );
+  });
+
+  it("denies when one of several references may not close its issue", () => {
+    const byNumber: GitHubLookup = { repository: () => "someone/repo", issueAuthor: (_, n) => (n === 1 ? OWNER : "someone") };
+    expect(findClosingCommand('git commit -m "Fixes #1" -m "Closes #2"', "/r", noFiles, byNumber)).toContain('"Closes #2"');
+    expect(findClosingCommand('git commit -m "Fixes #1"', "/r", noFiles, byNumber)).toBeNull();
+  });
+
+  it("looks up the command's repository once, and only when needed", () => {
+    let calls = 0;
+    const counting: GitHubLookup = { repository: () => (calls++, "someone/repo"), issueAuthor: () => OWNER };
+    findClosingCommand('git commit -m "Fixes #1" -m "Closes #2" -m "Fixes o/r#3"', "/r", noFiles, counting);
+    expect(calls).toBe(1);
+    findClosingCommand('git commit -m "feat: x"', "/r", noFiles, counting);
+    expect(calls).toBe(1);
   });
 
   it("reads -F and --body-file relative to the command's directory", () => {
     const files: Record<string, string> = { "/r/sub/msg.txt": "Fixes #1", "/r/body.md": "Closes #2" };
     const read = (path: string) => files[path] ?? "";
-    expect(findClosingCommand("git -C sub commit -F msg.txt", "/r", read)).toContain("Fixes #1");
-    expect(findClosingCommand("cd sub && git commit --file=msg.txt", "/r", read)).toContain("Fixes #1");
-    expect(findClosingCommand("gh pr create --body-file body.md", "/r", read)).toContain("Closes #2");
-    expect(findClosingCommand("git commit -F other.txt", "/r", read)).toBeNull();
+    expect(findClosingCommand("git -C sub commit -F msg.txt", "/r", read, others)).toContain("Fixes #1");
+    expect(findClosingCommand("cd sub && git commit --file=msg.txt", "/r", read, others)).toContain("Fixes #1");
+    expect(findClosingCommand("gh pr create --body-file body.md", "/r", read, others)).toContain("Closes #2");
+    expect(findClosingCommand("git commit -F other.txt", "/r", read, others)).toBeNull();
   });
 });
 
