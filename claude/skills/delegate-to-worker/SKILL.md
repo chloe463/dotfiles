@@ -108,9 +108,9 @@ herdr agent wait <name> --until idle --until done --until blocked --timeout 3600
   - If the project uses CodeRabbit: its "outside diff" and "nitpick" items are in the review body, not inline (`body` of `gh api .../pulls/<n>/reviews`). Reply with a single PR comment (`issues/<n>/comments`)
   - **Post replies with one command per reply, joined with `&&`** (in zsh, word splitting such as `for p in "a b"; set -- $p` doesn't work and everything fails). Write the body to a file and use `-F body=@<file>`
   - When adding fixes to the brief, write an "Addressing AI review" section at the end of it and tell the worker to read it
-- **Self-review with the project's PR review skill** (if the repository has one): the user runs it in the design session, never in the worker, because the worker wrote the code. Point it at the PR and the worker's worktree
-  - Triage stays in the design session. Once it is decided which findings to fix, write them to a file (e.g. `.ai_logs/.../review-comments/pr<n>-self-review.md`), add an "Addressing self-review" section at the end of the brief, and delegate with the same flow as 5. The worker gets instructions only from the design session, as with AI reviews, so it has no reason to suspect them
-  - When the worker reports the commit hashes, have the skill re-review the fixes in the same design session, so the review context carries over
+- **Self-review: right after the draft PR exists, start a reviewer session with the `request-review` skill** (no need to ask; decided by the user on 2026-12-06). Never review in the worker, because the worker wrote the code
+  - Triage stays in the design session. Once it is decided which findings to fix, write them to a file (e.g. `.ai_logs/.../review-comments/pr<n>-self-review-fixes.md`), add an "Addressing self-review" section at the end of the brief, and delegate with the same flow as 5. The worker gets instructions only from the design session, as with AI reviews, so it has no reason to suspect them
+  - When the worker reports the commit hashes, ask the same reviewer to re-review (`request-review` §5), so the review context carries over
 - **Moving commits out of a PR you are closing** (cherry-pick onto a new branch from main): before resolving, check how the shared components those commits touch changed on main since the old branch was cut (`git log <old base>..origin/main -- <file>`). A new caller on main can make the old resolution force dummy values onto it (2026-11-06)
 - **Bringing a PR that has drifted from main up to date** (e.g. approved, before merge): have the worker run `git fetch origin` → `git merge origin/main` (don't rebase: no force push is needed and approvals stay. Verified on 2026-10-30 with two approved PRs)
   - **Right after the PR's base PR is merged, check first whether GitHub already rebased the branch**: compare `gh pr view <PR> --json headRefOid` with the worker's `git rev-parse HEAD`. If they differ, have the worker align with `git reset --hard origin/<branch>` instead of merging (after making sure only the links are uncommitted, and with the user's confirmation). On 2026-11-06, GitHub's stacked PR rebased the branch server-side while the worker was merging main, and the histories diverged
@@ -146,6 +146,7 @@ Handle them as GitHub stacked PRs with `gh stack` (a GitHub CLI extension; see t
 - Once the PR is merged, with the user's agreement, remove the worktree with `herdr worktree remove --workspace <workspace_id>`
   - The links (e.g. `.husky/_`) remain as untracked files, so removal is refused with `dirty_worktree_requires_force`. Check with `git -C <worktree> status --short` that **only the links remain**, and that nothing is unpushed: `git -C <worktree> rev-parse HEAD` must equal the PR's `headRefOid` (`gh pr view <PR> --json headRefOid`). Don't use `@{u}..HEAD` here: after a merge the upstream branch is usually already deleted. Then remove with `--force` (removing links doesn't delete their targets)
   - If changes other than the links remain, don't remove it; tell the user
+  - Close the reviewer pane too (`request-review` §6)
 - Update the brief's "Result"
 
 ## Proposing what to do next
