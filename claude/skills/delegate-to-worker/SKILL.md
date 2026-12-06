@@ -64,9 +64,11 @@ Create it with `scripts/create-worktree.sh` (in this skill's directory). First r
 - Once the user has chosen within a conversation, the same model may be used for later workers in that conversation (the user says if they want to change). Don't carry it across conversations
 
 ```sh
-herdr agent start <name> --kind claude --pane <pane_id> --timeout 60000 -- --model <chosen model ID>
+herdr agent start <name> --kind claude --pane <pane_id> --timeout 60000 -- --model <chosen model ID> --add-dir <main checkout>/.ai_logs
 herdr agent prompt <name> "Read the following task brief and work according to it: <absolute path of the brief>. <note about the branch base>. Stop and report before committing."
 ```
+
+- **`--add-dir` is required**: the brief and the common rules live in the main checkout's `.ai_logs`, outside the worker's worktree. Without it, the worker stops on a "read outside the working directory" prompt before it reads the brief, and the user has to approve it (2026-11-26, both workers). It also lets the worker fill in the brief's "Result"
 
 - **Right after startup, the prompt you passed may remain in the input box without being submitted** (2026-10-30). If `herdr agent wait <name> --until working --timeout 30000` doesn't reach `working`, look at the input box with `herdr agent read <name> --source visible`, and if the text is still there, send `herdr agent send-keys <name> Enter`
 
