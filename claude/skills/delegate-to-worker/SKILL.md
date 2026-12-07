@@ -30,12 +30,14 @@ The design session (this session) handles design, task briefs and diff review, a
   - When the brief prescribes what a test should check, first make sure the project's rules don't list that kind of test as one not to write (e.g. a rule against asserting that a library writes the value it was given). Otherwise the worker writes it and review removes it
   - When the change touches a component shared by several pages, decide in the brief where shared types and constants live: somewhere that belongs to no single page (e.g. a shared constants file), not one page's module
   - When the brief has the worker add a step to CI, decide in the brief which job runs it and what that step needs (e.g. build output such as a compiled `lib`): don't let the worker pick the job. A typecheck step the worker put in a job with no build step failed on unresolved imports
-  - PR (base, key points for Why / What, "what this PR does not cover", manual test steps). Remind the worker that commit messages and PR text must not mention `.ai_logs` paths (see "Visibility Boundaries" in the `ai-logs-workflow` skill)
+  - PR (base, key points for Why / What, "what this PR does not cover", manual test steps). Remind the worker that commit messages and PR text must not mention `.ai_logs` paths or the plan's task IDs (e.g. `1-8`; see "Visibility Boundaries" in the `ai-logs-workflow` skill)
+  - If the worker will use curl, tell it to write each URL literally, not build it from shell variables: the permission hook can't judge a URL in a variable and asks (2026-12-07)
   - A "## Result" section at the end (not started)
 - Manual test steps must include **the environment to verify** (if the project has PR previews: the preview, and **how to confirm the preview is running the target commit**) and, when URLs or navigation are involved, **how to stop or undo a navigation** (e.g. cancel a leave-confirmation, browser back)
 - When the brief has the worker run a temporary experiment that rewrites tracked files and then restores them (e.g. simulating a version bump), prescribe how to restore: copy the files aside first, or undo with Edit. Never write `git checkout -- .`, which also discards the worker's own uncommitted changes (2026-11-10)
 - Mark "(needs confirmation)" only on assumptions that haven't been verified against the code and behavior (i.e. that contain guesses)
 - **Don't write about tools or practices you don't know from imagination** (e.g. how to build a stacked PR). Ask the user first
+- **Don't write a permission the user hasn't given as already given** (e.g. "the user allowed `git mv`"). If the brief needs one, ask before writing it (2026-12-07)
 - Once written, show it to the user and proceed only after getting their OK
 
 ## 2. Prepare the worktree
