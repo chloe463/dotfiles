@@ -155,7 +155,27 @@ rules:
       - allow: 'env FOO=1 ls'
 
   # Network access: confirm before fetching arbitrary URLs
+  # curl to localhost and wantedly.com (with subdomains) runs without asking
+  # (2026-12-07). `ask` outranks `allow`, so the carve-out lives in `when`:
+  # ask unless at least one URL names those hosts and every scheme-qualified
+  # URL does. -K/--config is still asked because it can read URLs from a file.
   - ask: 'curl *'
+    when: >-
+      args.exists(a, a.matches('^[A-Za-z][A-Za-z0-9+.-]*://') && !a.matches('^https?://(localhost|127\\.0\\.0\\.1|([A-Za-z0-9-]+\\.)*wantedly\\.com)(:[0-9]+)?([/?#]|$)'))
+      || !args.exists(a, a.matches('^(https?://)?(localhost|127\\.0\\.0\\.1|([A-Za-z0-9-]+\\.)*wantedly\\.com)(:[0-9]+)?([/?#]|$)'))
+      || 'K' in flags || 'config' in flags
+    tests:
+      - ask: 'curl https://example.com'
+      - ask: 'curl -sI http://localhost:3000/ https://example.com'
+      - ask: 'curl https://hire.wantedly.com.evil.example/'
+      - ask: 'curl https://notwantedly.com/'
+      - ask: 'curl -K urls.txt http://localhost:3000/'
+      - allow: 'curl -sI http://localhost:3000/?debug=1'
+      - allow: 'curl -s localhost:8080/en'
+      - allow: "curl -sI -A 'Twitterbot/1.0' 'http://127.0.0.1:80/features?debug=1'"
+      - allow: 'curl -sI https://hire.wantedly.com/'
+      - allow: "curl -sI -H 'Cookie: foo=bar' https://www.wantedly.com/"
+  - allow: 'curl *'
   - ask: 'wget *'
   - ask: 'nc *'
     tests:

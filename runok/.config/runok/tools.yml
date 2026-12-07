@@ -152,8 +152,24 @@ rules:
   - deny: 'mongod *'
     message: 'Direct database access is not allowed.'
   # `kube` is a company-internal CLI, not a typo of kubectl
+  # Read-only `kube <env> history` (deploy history) is carved out (2026-12-07).
   - deny: 'kube *'
+    when: >-
+      !(args.size() == 2
+        && args[0].matches('^(prod|production|qa|sandbox|sb)$')
+        && args[1] == 'history')
     message: 'The kube CLI is not allowed.'
+    tests:
+      - deny: 'kube prod deploy main'
+      - deny: 'kube sb reload'
+      - deny: 'kube prod history rollback'
+      - deny: 'kube prod sh'
+  - allow: 'kube prod|production|qa|sandbox|sb history *'
+  - allow: 'kube prod|production|qa|sandbox|sb history'
+    tests:
+      - allow: 'kube prod history'
+      - allow: 'kube qa history --all'
+      - allow: 'kube sb history'
   - deny: 'kubectl delete *'
     message: 'Deleting Kubernetes resources is not allowed.'
   - deny: 'terraform destroy *'
