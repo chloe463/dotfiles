@@ -33,6 +33,7 @@ herdr agent start reviewer-<PR> --kind claude --pane <new pane_id> --timeout 600
 
 - The model is always the latest Opus from the system prompt's "Environment" section (decided by the user on 2026-12-06; don't ask). Don't copy the ID into this file
 - `--add-dir` is required so the reviewer can write its findings into the main checkout's `.ai_logs` without a prompt
+- Right after the split, the new pane's shell may not be ready yet, and `agent start` fails with `agent_pane_busy` (2026-12-07). Run `agent start` as its own command and check its result before sending the prompt; on `agent_pane_busy`, run the same `agent start` on the same pane again
 - Without a worker pane (e.g. a PR the user wrote), create a worktree with `delegate-to-worker`'s `create-worktree.sh` and use its pane instead
 
 Then hand over the request:
