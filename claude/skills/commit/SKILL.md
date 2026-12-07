@@ -157,7 +157,7 @@ Feat(auth): Add login.
 1. **Check branch**: Verify not on `main`/`master` with `git branch --show-current`
 2. **Review changes**: `git status` and `git diff`
 3. **Stage files**: Only files related to this logical change
-4. **Write message**: Follow format above
+4. **Write message**: Follow format above, in the language the repository's recent commits use (check `git log --oneline -10`; e.g. Japanese subjects stay Japanese)
 5. **Commit**: Create commit with meaningful message
 6. **Verify**: `git log -1` to review the commit
 
