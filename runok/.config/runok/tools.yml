@@ -10,23 +10,16 @@ rules:
     tests:
       - deny: 'npm publish'
       - deny: 'cargo publish --dry-run'
-  - deny: 'npm uninstall|remove *'
-    message: 'Removing dependencies is not allowed. Ask the user first.'
-  - deny: 'yarn|pnpm|bun remove *'
-    message: 'Removing dependencies is not allowed. Ask the user first.'
-    tests:
-      - deny: 'bun remove chalk'
-  # An install is confirmed only when it adds a package (a non-flag argument
-  # after the subcommand) or installs globally. A bare install just restores
-  # what the manifest and lockfile already list, and branch switches and
-  # rebases need it every time. `args` includes the subcommand itself, hence
-  # `size(args) > 1`. `ask` outranks `allow`, so the allow rules below only
-  # have to cover the install forms and this rule carves out the exceptions.
-  # shortcut: a flag's value (`--cwd packages/x`) looks like a package name and
-  # is asked, and `-gf` is not seen as `-g`; fix if either gets in the way.
-  - ask: 'npm|yarn|pnpm|bun install *'
+  # Adding or removing a project's dependencies only touches the manifest,
+  # the lockfile and node_modules, which git can roll back, so it is allowed.
+  # A global install or removal changes the machine and is asked. `ask`
+  # outranks `allow`, so the allow rule only has to list the subcommands.
+  # shortcut: runok can't tell whether cwd is a git repo, so a local install
+  # outside one is allowed too, and `-gf` is not seen as `-g`; fix if either
+  # gets in the way.
+  - ask: 'npm|yarn|pnpm|bun install|i|add|uninstall|remove|rm|un *'
     when: >-
-      size(args) > 1 || 'g' in flags || 'global' in flags ||
+      'g' in flags || 'global' in flags ||
       ('location' in flags && flags.location == 'global')
     tests:
       - allow: 'yarn'
@@ -34,44 +27,36 @@ rules:
       - allow: 'yarn install --frozen-lockfile'
       - allow: 'yarn install --immutable'
       - allow: 'npm install'
-      - allow: 'pnpm install'
       - allow: 'pnpm install --frozen-lockfile'
       - allow: 'bun install'
-      - allow: 'bun install --frozen-lockfile'
       - allow: 'npm install --location=project'
       - allow: 'cd app && yarn install'
-      - ask: 'yarn install lodash'
-      - ask: 'yarn install --frozen-lockfile lodash'
-      - ask: 'pnpm install lodash'
-      - ask: 'npm install lodash'
+      - allow: 'yarn add chalk'
+      - allow: 'yarn remove chalk'
+      - allow: 'pnpm add -D vitest'
+      - allow: 'pnpm rm vitest'
+      - allow: 'npm install lodash'
+      - allow: 'npm i lodash'
+      - allow: 'npm uninstall lodash'
+      - allow: 'bun remove chalk'
       - ask: 'npm install -g npkill'
-      - ask: 'npm install --global foo'
+      - ask: 'npm install npkill -g'
+      - ask: 'npm i --global foo'
       - ask: 'npm install --location=global foo'
-      - ask: 'bun install -g foo'
+      - ask: 'npm uninstall -g npkill'
+      - ask: 'pnpm add -g foo'
+      - ask: 'pnpm remove --global foo'
+      - ask: 'bun add -g foo'
+      - ask: 'bun rm -g foo'
       - pass: 'yarn run build'
       - pass: 'npm ci'
+  - ask: 'yarn global add|remove *'
+    tests:
+      - ask: 'yarn global add npkill'
+      - ask: 'yarn global remove npkill'
   # Bare `yarn` is `yarn install`.
   - allow: 'yarn'
-  - allow: 'npm|yarn|pnpm|bun install *'
-  # Aliases of the install above (`npm i`, `add`) are judged the same way.
-  # `yarn|pnpm|bun add` and yarn's global add are always asked.
-  - ask: 'npm i|add *'
-    when: >-
-      size(args) > 1 || 'g' in flags || 'global' in flags ||
-      ('location' in flags && flags.location == 'global')
-  - allow: 'npm i|add *'
-  - ask: 'yarn|pnpm|bun add *'
-  - ask: 'yarn global add *'
-    tests:
-      - allow: 'npm i'
-      - allow: 'npm add'
-      - ask: 'npm i lodash'
-      - ask: 'npm add lodash'
-      - ask: 'npm i -g foo'
-      - ask: 'yarn add chalk'
-      - ask: 'pnpm add -D vitest'
-      - ask: 'bun add -g foo'
-      - ask: 'yarn global add npkill'
+  - allow: 'npm|yarn|pnpm|bun install|i|add|uninstall|remove|rm|un *'
   # Homebrew: installing anything new (a formula, a cask or a whole
   # Brewfile) or adding a third-party tap is confirmed, so nothing gets
   # installed on the machine without the user knowing. `brew bundle` with
