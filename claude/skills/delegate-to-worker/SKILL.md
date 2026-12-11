@@ -85,6 +85,7 @@ herdr agent wait <name> --until idle --until done --until blocked --timeout 3600
 - When it returns with `blocked`, look at the screen with `herdr agent read <name> --source visible`
   - **Permission prompts for `gh api` writes, `git rebase`, etc.**: tell the user "Press 1. Yes in workspace '<label>'" (**refer to it by the workspace label (the name given with `--label`) or the branch name. IDs like `w18` and agent/pane names do not appear on the user's screen**), check what the command contains and add the key points. Then, in the background, run "wait until `working` → wait until it next stops"
   - **Prompts about a shell construct (zsh arrays, pipes, etc.) judged dangerous**: decline with `herdr agent send-keys <name> 2`, and tell the worker via prompt "run it again as a simple command that just lists the file paths"
+- **First check `agent_status` in the wait's own output** before reading the screen or reporting. If it says `working`, the wait returned early (seen 2026-12-09 with `--until working && --until idle ...`: it returned while the worker was still working, and the design session reported a stop that hadn't happened). Wait again with `--until idle --until done --until blocked`
 - When it returns with `idle` / `done`, read `herdr agent read <name> --source visible` and the brief's "Result" section (while `blocked`, you can't read `recent-unwrapped`)
   - **`done` doesn't always mean finished**: if `shell still running` is shown at the bottom of the screen or "Result" is still "not started", the worker is waiting for background tests. Wait again: first `--until working`, then `--until idle --until done --until blocked`
 
@@ -150,6 +151,7 @@ Handle them as GitHub stacked PRs with `gh stack` (a GitHub CLI extension; see t
   - If changes other than the links remain, don't remove it; tell the user
   - Close the reviewer pane too (`request-review` §6)
 - Update the brief's "Result"
+- Grep the plan for TODOs that mention the merged task's ID or PR number, and strike through the ones the PR settled, noting how (e.g. `~~TODO …~~（済: #123）`). TODOs are scattered across the plan's dated sections, so they go stale unless checked at each merge (2026-12-11: 10 of them were already done when the plan was tidied)
 
 ## Proposing what to do next
 
