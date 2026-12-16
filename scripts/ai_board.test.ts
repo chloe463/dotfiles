@@ -1,4 +1,8 @@
-import { expect, describe, it } from 'bun:test';
+import { afterAll, beforeEach, expect, describe, it } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { localDate } from './ai_board_db';
 import {
   classify,
   countUncheckedTestPlanItems,
@@ -262,5 +266,98 @@ describe('dataIfOnlyNotFound', () => {
     ['non-JSON output', 'gh: HTTP 502'],
   ])('gives up on %s', (_name, stdout) => {
     expect(dataIfOnlyNotFound(stdout)).toBeUndefined();
+  });
+});
+
+describe('subcommands', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ai-board-cli-test-'));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  let db: string;
+  let count = 0;
+
+  function cli(...args: string[]) {
+    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'ai_board.ts'), ...args], {
+      // bun test runs in UTC, and "today" has to agree between the two processes.
+      env: { ...process.env, TZ: 'UTC', AI_BOARD_DB: db },
+    });
+    return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+  }
+  const json = (...args: string[]) => JSON.parse(cli(...args, '--json').stdout);
+
+  beforeEach(() => {
+    db = join(root, `${++count}.db`);
+    expect(cli('project', 'add', 'demo', '--name', 'Demo', '--repo', 'owner/repo').code).toBe(0);
+  });
+
+  it('round-trips what was added through show --json', () => {
+    const today = localDate();
+    cli('task', 'add', 'demo', '1-1-1', '--name', 'first', '--purpose', 'why', '--goal', 'what');
+    cli('task', 'update', 'demo', '1-1-1', '--status', 'wip');
+    cli('task', 'pr', 'demo', '1-1-1', 'https://github.com/owner/repo/pull/1');
+    cli('log', 'add', 'demo', '--minutes', '30', '--summary', 'test');
+    expect(json('project', 'show', 'demo')).toEqual({
+      project: {
+        id: 1, slug: 'demo', name: 'Demo', summary: null, repo: 'owner/repo', manager_session: null,
+        umbrella_issue_url: null, plan_path: null, started_on: today, ended_on: null,
+      },
+      tasks: [{
+        id: 1, project_id: 1, key: '1-1-1', name: 'first', purpose: 'why', goal: 'what', status: 'wip',
+        started_on: today, ended_on: null, prs: ['https://github.com/owner/repo/pull/1'],
+      }],
+      work_logs: [{ id: 1, project_id: 1, date: today, minutes: 30, summary: 'test' }],
+    });
+  });
+
+  it('prints the changed row with --json and one line without', () => {
+    expect(json('project', 'update', 'demo', '--umbrella-issue-url', 'https://example.com/1')).toMatchObject({
+      slug: 'demo', umbrella_issue_url: 'https://example.com/1',
+    });
+    expect(cli('task', 'add', 'demo', '1-1-1', '--name', 'first').stdout).toBe('added task demo 1-1-1\n');
+    expect(json('log', 'add', 'demo', '--minutes', '5', '--summary', 's', '--date', '2026-12-01')).toMatchObject({
+      date: '2026-12-01', minutes: 5,
+    });
+    expect(json('project', 'end', 'demo').ended_on).toBe(localDate());
+  });
+
+  it('lists projects and tasks', () => {
+    cli('task', 'add', 'demo', '1-1-1', '--name', 'first');
+    expect(json('task', 'list', 'demo')).toMatchObject([{ key: '1-1-1', prs: [] }]);
+    expect(cli('task', 'list', 'demo').stdout).toContain('1-1-1');
+    cli('project', 'end', 'demo');
+    expect(json('project', 'list')).toEqual([]);
+    expect(json('project', 'list', '--all')).toMatchObject([{ slug: 'demo' }]);
+  });
+
+  it.each([
+    [['project', 'update', 'demo', '--bogus', 'x'], 'unknown flag: --bogus'],
+    [['project', 'update', 'demo', '--id', '9'], 'unknown flag: --id'],
+    [['project', 'update', 'demo', '--started_on', '2026-12-01'], 'unknown flag: --started_on'],
+    [['project', 'update', 'demo', '--name'], 'missing value for --name'],
+    [['project', 'update', 'demo', '--name', '--json'], 'missing value for --name'],
+    [['project', 'update', 'demo', '--name', ''], 'name cannot be empty'],
+    [['project', 'update', 'demo'], 'nothing to update'],
+    [['project', 'show', 'nope'], 'project not found: nope'],
+    [['project', 'add', 'demo', '--name', 'x', '--repo', 'o/r'], 'project already exists: demo'],
+    [['project', 'add', 'other', '--repo', 'o/r'], 'name is required'],
+    [['project', 'update', 'demo', '--started-on', '2026-02-30'], 'invalid date: 2026-02-30'],
+    [['task', 'update', 'demo', '9-9-9', '--name', 'x'], 'task not found: demo 9-9-9'],
+    [['task', 'add', 'demo'], 'usage: ai-board task add <slug> <key>'],
+    [['log', 'add', 'demo', '--minutes', '0', '--summary', 's'], 'invalid minutes: 0'],
+    [['task', 'pr', 'demo', '1-1-1'], 'usage: ai-board task pr <slug> <key> <url>...'],
+    [['log', 'bogus'], 'unknown command: log bogus'],
+  ])('%p fails with %p', (args, message) => {
+    expect(cli(...args)).toEqual({ code: 1, stdout: '', stderr: `ai-board: ${message}\n` });
+  });
+
+  it('documents the subcommands in --help', () => {
+    for (const args of [['--help'], ['project', '--help']]) {
+      const { code, stdout } = cli(...args);
+      expect(code).toBe(0);
+      expect(stdout).toContain('ai-board log add <slug>');
+    }
+  });
+
+  it('takes -h as a value, not as a request for help', () => {
+    expect(json('project', 'update', 'demo', '--summary', '-h').summary).toBe('-h');
   });
 });

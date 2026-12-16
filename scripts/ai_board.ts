@@ -7,6 +7,7 @@
 
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import * as store from './ai_board_db';
 
 const DEFAULT_INTERVAL_SECONDS = 60;
 const DEFAULT_DAYS = 7;
@@ -278,11 +279,12 @@ function mainCheckout(): string {
   return dirname(resolve(result.stdout.toString().trim()));
 }
 
+function currentRepo(): { owner: { login: string }; name: string } {
+  return JSON.parse(gh(['repo', 'view', '--json', 'owner,name']));
+}
+
 function render(width: number, days: number): string {
-  const { owner, name } = JSON.parse(gh(['repo', 'view', '--json', 'owner,name'])) as {
-    owner: { login: string };
-    name: string;
-  };
+  const { owner, name } = currentRepo();
   const { defaultBranch, prs: recent } = fetchPullRequests(owner.login, name, sinceDate(new Date(), days));
 
   const projectDir = join(mainCheckout(), PROJECT_DIR);
@@ -328,6 +330,148 @@ export function parseArgs(args: string[]): Options {
   return options;
 }
 
+interface Command {
+  args: string[];
+  flags: string[];
+  // Returns what `--json` prints, and what is printed without it.
+  run(db: ReturnType<typeof store.openDb>, args: string[], values: Record<string, string>, all: boolean): [unknown, string];
+}
+
+function describeTask(task: store.Task): string {
+  return [`${task.key}  ${task.status}  ${task.name}`, ...task.prs.map((url) => `    ${url}`)].join('\n');
+}
+
+const COMMANDS: Record<string, Command> = {
+  'project add': {
+    args: ['slug'],
+    flags: store.PROJECT_COLUMNS.filter((column) => column !== 'slug' && column !== 'ended_on'),
+    run(db, [slug], values) {
+      if (!('repo' in values)) {
+        const { owner, name } = currentRepo();
+        values.repo = `${owner.login}/${name}`;
+      }
+      const project = store.addProject(db, { started_on: store.localDate(), ...values, slug });
+      return [project, `added project ${project.slug}`];
+    },
+  },
+  'project list': {
+    args: [],
+    flags: [],
+    run(db, _args, _values, all) {
+      const projects = store.listProjects(db, all);
+      return [projects, projects.map((p) => `${p.slug}  ${p.repo}  ${p.name}`).join('\n') || 'no projects'];
+    },
+  },
+  'project show': {
+    args: ['slug'],
+    flags: [],
+    run(db, [slug]) {
+      const project = store.getProject(db, slug);
+      const tasks = store.listTasks(db, slug);
+      const work_logs = store.listLogs(db, slug);
+      const lines = [
+        ...Object.entries(project).flatMap(([column, value]) => (value === null ? [] : [`${column}: ${value}`])),
+        ...tasks.map(describeTask),
+        ...work_logs.map((log) => `${log.date}  ${log.minutes}m  ${log.summary}`),
+      ];
+      return [{ project, tasks, work_logs }, lines.join('\n')];
+    },
+  },
+  'project update': {
+    args: ['slug'],
+    flags: store.PROJECT_COLUMNS,
+    run(db, [slug], values) {
+      const project = store.updateProject(db, slug, values);
+      return [project, `updated project ${project.slug}`];
+    },
+  },
+  'project end': {
+    args: ['slug'],
+    flags: [],
+    run(db, [slug]) {
+      const project = store.updateProject(db, slug, { ended_on: store.localDate() });
+      return [project, `ended project ${project.slug}`];
+    },
+  },
+  'task add': {
+    args: ['slug', 'key'],
+    flags: ['name', 'purpose', 'goal'],
+    run(db, [slug, key], values) {
+      const task = store.addTask(db, slug, key, values);
+      return [task, `added task ${slug} ${task.key}`];
+    },
+  },
+  'task update': {
+    args: ['slug', 'key'],
+    flags: store.TASK_COLUMNS,
+    run(db, [slug, key], values) {
+      const task = store.updateTask(db, slug, key, values);
+      return [task, `updated task ${slug} ${task.key}`];
+    },
+  },
+  'task pr': {
+    args: ['slug', 'key', 'url...'],
+    flags: [],
+    run(db, [slug, key, ...urls]) {
+      return [store.addTaskPrs(db, slug, key, urls), `linked PRs to task ${slug} ${key}`];
+    },
+  },
+  'task list': {
+    args: ['slug'],
+    flags: [],
+    run(db, [slug]) {
+      const tasks = store.listTasks(db, slug);
+      return [tasks, tasks.map(describeTask).join('\n') || 'no tasks'];
+    },
+  },
+  'log add': {
+    args: ['slug'],
+    flags: ['minutes', 'summary', 'date'],
+    run(db, [slug], values) {
+      const log = store.addLog(db, slug, { date: store.localDate(), ...values });
+      return [log, `logged ${log.minutes}m to ${slug}`];
+    },
+  },
+};
+
+function runCommand(argv: string[]): string {
+  if (argv[1] === '--help' || argv[1] === '-h') usage();
+  const name = argv.slice(0, 2).join(' ');
+  const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
+  if (!command) throw new Error(`unknown command: ${name}`);
+
+  const args: string[] = [];
+  const values: Record<string, string> = {};
+  let json = false;
+  let all = false;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') usage();
+    else if (arg === '--json') json = true;
+    else if (arg === '--all' && name === 'project list') all = true;
+    else if (arg.startsWith('--')) {
+      const column = command.flags.find((flag) => `--${flag.replaceAll('_', '-')}` === arg);
+      if (!column) throw new Error(`unknown flag: ${arg}`);
+      const value = argv[++i];
+      if (value === undefined || value.startsWith('--')) throw new Error(`missing value for ${arg}`);
+      values[column] = value;
+    } else args.push(arg);
+  }
+  const variadic = command.args.at(-1)?.endsWith('...');
+  if (variadic ? args.length < command.args.length : args.length !== command.args.length) {
+    const names = command.args.map((arg) => (arg.endsWith('...') ? `<${arg.slice(0, -3)}>...` : `<${arg}>`));
+    throw new Error(['usage: ai-board', name, ...names].join(' '));
+  }
+
+  const db = store.openDb();
+  try {
+    const [result, message] = command.run(db, args, values, all);
+    return json ? JSON.stringify(result, null, 2) : message;
+  } finally {
+    db.close();
+  }
+}
+
 function usage(): never {
   console.log(`ai-board - Show who has to act next on your open PRs and the current plan's progress.
 Usage:
@@ -337,12 +481,37 @@ Options:
     --watch, -w     redraw every ${DEFAULT_INTERVAL_SECONDS} seconds, or the given number of seconds
     --help, -h      print this
 Open PRs the plan names are shown however old they are.
-The plan is read from plan.md or YYYYMMDD_plan.md in ${PROJECT_DIR} in the main checkout.`);
+The plan is read from plan.md or YYYYMMDD_plan.md in ${PROJECT_DIR} in the main checkout.
+
+Projects, tasks and work time, stored in \$AI_BOARD_DB or ~/.local/share/ai-board/ai-board.db:
+    ai-board project add <slug> --name <name> [--repo owner/name] [--summary ..] [--manager-session ..]
+                                [--umbrella-issue-url ..] [--plan-path ..] [--started-on YYYY-MM-DD]
+    ai-board project list [--all] [--json]
+    ai-board project show <slug> [--json]
+    ai-board project update <slug> --<column> <value> ...
+    ai-board project end <slug>
+    ai-board task add <slug> <key> --name <name> [--purpose ..] [--goal ..]
+    ai-board task update <slug> <key> --<column> <value> ...
+    ai-board task pr <slug> <key> <url>...
+    ai-board task list <slug> [--json]
+    ai-board log add <slug> --minutes <n> --summary <text> [--date YYYY-MM-DD]
+<column> is a column name with - for _. An empty value clears the column.
+Commands that write print the changed row with --json.`);
   process.exit(0);
 }
 
 async function main() {
   const args = process.argv.slice(2);
+  // Before the --help check below, which would also match a flag's value.
+  if (['project', 'task', 'log'].includes(args[0])) {
+    try {
+      console.log(runCommand(args));
+    } catch (error) {
+      console.error(`ai-board: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
   if (args.includes('--help') || args.includes('-h')) usage();
   let options: Options;
   try {
