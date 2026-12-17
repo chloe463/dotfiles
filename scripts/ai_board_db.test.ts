@@ -117,7 +117,7 @@ describe('updateTask', () => {
   });
 
   it('records the second date when a task is done again', () => {
-    update({ status: 'done' });
+    updateTask(db, 'demo', '1-1-1', { status: 'done' }, '2026-12-01');
     update({ status: 'wip' });
     expect(updateTask(db, 'demo', '1-1-1', { status: 'done' }, '2026-12-20').ended_on).toBe('2026-12-20');
   });
