@@ -277,8 +277,8 @@ describe('subcommands', () => {
 
   function cli(...args: string[]) {
     const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'ai_board.ts'), ...args], {
-      // bun test runs in UTC, and "today" has to agree between the two processes.
-      env: { ...process.env, TZ: 'UTC', AI_BOARD_DB: db },
+      // bun test runs in UTC without setting TZ, so pass on the zone this process is really in.
+      env: { ...process.env, TZ: Intl.DateTimeFormat().resolvedOptions().timeZone, AI_BOARD_DB: db },
     });
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
   }
@@ -319,6 +319,14 @@ describe('subcommands', () => {
     expect(json('project', 'end', 'demo').ended_on).toBe(localDate());
   });
 
+  it('refuses to end a project twice, keeping the first date', () => {
+    cli('project', 'update', 'demo', '--ended-on', '2026-12-01');
+    expect(cli('project', 'end', 'demo')).toEqual({
+      code: 1, stdout: '', stderr: 'ai-board: project already ended: demo (2026-12-01)\n',
+    });
+    expect(json('project', 'show', 'demo').project.ended_on).toBe('2026-12-01');
+  });
+
   it('lists projects and tasks', () => {
     cli('task', 'add', 'demo', '1-1-1', '--name', 'first');
     expect(json('task', 'list', 'demo')).toMatchObject([{ key: '1-1-1', prs: [] }]);
@@ -354,6 +362,7 @@ describe('subcommands', () => {
       const { code, stdout } = cli(...args);
       expect(code).toBe(0);
       expect(stdout).toContain('ai-board log add <slug>');
+      expect(stdout).toContain('$AI_BOARD_DB or ${XDG_DATA_HOME:-~/.local/share}/ai-board/ai-board.db');
     }
   });
 

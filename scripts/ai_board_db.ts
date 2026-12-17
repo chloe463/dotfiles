@@ -114,7 +114,10 @@ export function openDb(path = dbPath()): Database {
   // IMMEDIATE, so two processes opening a new file can't both read user_version 0.
   db.transaction(() => {
     const { user_version } = db.query<{ user_version: number }, []>('PRAGMA user_version').get()!;
-    if (user_version >= MIGRATIONS.length) return;
+    if (user_version > MIGRATIONS.length) {
+      throw new Error(`database schema version ${user_version} is newer than this ai-board supports (${MIGRATIONS.length})`);
+    }
+    if (user_version === MIGRATIONS.length) return;
     for (const sql of MIGRATIONS.slice(user_version)) db.run(sql);
     db.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
   }).immediate();
@@ -198,6 +201,14 @@ export function updateProject(db: Database, slug: string, values: Values): Proje
   );
 }
 
+export function endProject(db: Database, slug: string, today = localDate()): Project {
+  const project = db
+    .query<Project, [string, string]>('UPDATE projects SET ended_on = ? WHERE slug = ? AND ended_on IS NULL RETURNING *')
+    .get(today, slug);
+  if (!project) throw new Error(`project already ended: ${slug} (${getProject(db, slug).ended_on})`);
+  return project;
+}
+
 function withPrs(db: Database, task: Omit<Task, 'prs'>): Task {
   const prs = db.query<{ url: string }, [number]>('SELECT url FROM task_prs WHERE task_id = ? ORDER BY id').all(task.id);
   return { ...task, prs: prs.map((pr) => pr.url) };
@@ -241,11 +252,16 @@ export function updateTask(db: Database, slug: string, key: string, values: Valu
   const row = toRow('tasks', TASK_COLUMNS, values);
   const sets = Object.keys(row).map((c) => `${c} = $${c}`);
   if (sets.length === 0) throw new Error('nothing to update');
-  const auto = row.status === 'wip' ? 'started_on' : row.status === 'done' || row.status === 'dropped' ? 'ended_on' : null;
   const params: Record<string, string | number | null> = { ...row, id: getTask(db, slug, key).id };
   // A date given in the same update wins, even an empty one.
-  if (auto && !(auto in row)) {
-    sets.push(`${auto} = coalesce(${auto}, $today)`);
+  const setDate = (column: string, value: string) => {
+    if (!(column in row)) sets.push(`${column} = ${value}`);
+  };
+  if (row.status === 'todo' || row.status === 'wip') setDate('ended_on', 'NULL');
+  if (row.status === 'todo') setDate('started_on', 'NULL');
+  const fill = row.status === 'wip' ? 'started_on' : row.status === 'done' || row.status === 'dropped' ? 'ended_on' : null;
+  if (fill && !(fill in row)) {
+    setDate(fill, `coalesce(${fill}, $today)`);
     params.today = today;
   }
   return orDuplicate(`task already exists: ${slug} ${row.key}`, () =>

@@ -389,7 +389,7 @@ const COMMANDS: Record<string, Command> = {
     args: ['slug'],
     flags: [],
     run(db, [slug]) {
-      const project = store.updateProject(db, slug, { ended_on: store.localDate() });
+      const project = store.endProject(db, slug);
       return [project, `ended project ${project.slug}`];
     },
   },
@@ -483,7 +483,7 @@ Options:
 Open PRs the plan names are shown however old they are.
 The plan is read from plan.md or YYYYMMDD_plan.md in ${PROJECT_DIR} in the main checkout.
 
-Projects, tasks and work time, stored in \$AI_BOARD_DB or ~/.local/share/ai-board/ai-board.db:
+Projects, tasks and work time, stored in \$AI_BOARD_DB or \${XDG_DATA_HOME:-~/.local/share}/ai-board/ai-board.db:
     ai-board project add <slug> --name <name> [--repo owner/name] [--summary ..] [--manager-session ..]
                                 [--umbrella-issue-url ..] [--plan-path ..] [--started-on YYYY-MM-DD]
     ai-board project list [--all] [--json]

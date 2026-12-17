@@ -45,6 +45,14 @@ describe('openDb', () => {
     second.close();
   });
 
+  it('refuses a database from a newer version', () => {
+    const path = join(dir, 'newer.db');
+    const newer = openDb(path);
+    newer.run('PRAGMA user_version = 99');
+    newer.close();
+    expect(() => openDb(path)).toThrow('database schema version 99 is newer than this ai-board supports (1)');
+  });
+
   it('uses WAL, a busy timeout and foreign keys', () => {
     const file = openDb(join(dir, 'pragma.db'));
     expect(file.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
@@ -83,15 +91,42 @@ describe('updateTask', () => {
     expect(update({ status })).toMatchObject({ status, started_on: null, ended_on: today });
   });
 
-  it('keeps dates that are already set', () => {
-    update({ started_on: '2026-12-01', ended_on: '2026-12-02' });
+  it('keeps started_on that is already set when the task becomes wip', () => {
+    update({ started_on: '2026-12-01' });
     expect(update({ status: 'wip' }).started_on).toBe('2026-12-01');
-    expect(update({ status: 'done' }).ended_on).toBe('2026-12-02');
+  });
+
+  it.each(['done', 'dropped'])('keeps ended_on that is already set when the task becomes %s', (status) => {
+    update({ ended_on: '2026-12-02' });
+    expect(update({ status }).ended_on).toBe('2026-12-02');
   });
 
   it('prefers a date given in the same update', () => {
     expect(update({ status: 'wip', started_on: '2026-12-10' }).started_on).toBe('2026-12-10');
     expect(update({ status: 'done', ended_on: '' }).ended_on).toBeNull();
+  });
+
+  it('clears ended_on when a done task goes back to wip', () => {
+    update({ status: 'done' });
+    expect(update({ status: 'wip' })).toMatchObject({ started_on: today, ended_on: null });
+  });
+
+  it('clears both dates when a task goes back to todo', () => {
+    update({ status: 'wip', ended_on: today });
+    expect(update({ status: 'todo' })).toMatchObject({ started_on: null, ended_on: null });
+  });
+
+  it('records the second date when a task is done again', () => {
+    update({ status: 'done' });
+    update({ status: 'wip' });
+    expect(updateTask(db, 'demo', '1-1-1', { status: 'done' }, '2026-12-20').ended_on).toBe('2026-12-20');
+  });
+
+  it.each([
+    ['wip', { ended_on: '2026-12-05' }],
+    ['todo', { started_on: '2026-12-04', ended_on: '2026-12-05' }],
+  ])('prefers dates given in the same update as %s', (status, dates) => {
+    expect(update({ status, ...dates })).toMatchObject(dates);
   });
 
   it('stores an empty string as NULL', () => {
@@ -178,7 +213,14 @@ describe('work logs', () => {
     expect(listLogs(db, 'demo').map((log) => log.summary)).toEqual(['newer', 'older']);
   });
 
-  it.each(['0', '-1', '1.5', 'x', ''])('rejects %p minutes', (minutes) => {
-    expect(() => addLog(db, 'demo', { date: today, minutes, summary: 's' })).toThrow();
+  it.each([
+    ['0', 'invalid minutes: 0'],
+    ['-1', 'invalid minutes: -1'],
+    ['1.5', 'invalid minutes: 1.5'],
+    ['x', 'invalid minutes: x'],
+    ['9007199254740993', 'invalid minutes: 9007199254740993'],
+    ['', 'minutes cannot be empty'],
+  ])('rejects %p minutes', (minutes, message) => {
+    expect(() => addLog(db, 'demo', { date: today, minutes, summary: 's' })).toThrow(message);
   });
 });
