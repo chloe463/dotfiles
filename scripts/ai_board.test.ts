@@ -1,17 +1,17 @@
 import { afterAll, beforeEach, expect, describe, it } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { localDate } from './ai_board_db';
+import { localDate, type Task } from './ai_board_db';
 import {
   classify,
   countUncheckedTestPlanItems,
   dataIfOnlyNotFound,
-  findPlanFile,
   parseArgs,
   parsePlan,
   renderPlan,
   renderPullRequests,
+  resourceQuery,
   searchQuery,
   sinceDate,
   type PullRequest,
@@ -97,20 +97,6 @@ describe('classify', () => {
   });
 });
 
-describe('findPlanFile', () => {
-  it('finds an undated plan', () => {
-    expect(findPlanFile(['tasks', 'plan.md', 'notes.md'])).toBe('plan.md');
-  });
-
-  it('finds a dated plan, preferring the newest', () => {
-    expect(findPlanFile(['20261101_plan.md', '20261201_plan.md', 'tasks'])).toBe('20261201_plan.md');
-  });
-
-  it('ignores other files', () => {
-    expect(findPlanFile(['20261101_plan.md.bak', 'old_plan.md', '2026_plan.md'])).toBeUndefined();
-  });
-});
-
 describe('parsePlan', () => {
   const plan = `# Plan
 
@@ -136,39 +122,72 @@ Not a table: 2-1-1
   });
 });
 
-describe('renderPlan', () => {
-  const tasks = parsePlan(`
-| 1-1-1 | merged | #1 |
-| 1-1-2 | half merged | #1 #2 |
-| 1-1-3 | in progress | wip |
-| 2-1-1 | no pr needed | done |
-| 2-1-2 | next one | |
-| 2-1-3 | later | |
-`);
+const base = 'https://github.com/o/r/pull/';
+function task(key: string, status: Task['status'], prs: number[] = [], name = key): Task {
+  return {
+    id: 0, project_id: 1, key, name, purpose: null, goal: null, status, started_on: null, ended_on: null,
+    prs: prs.map((n) => `${base}${n}`),
+  };
+}
+const merged = (...numbers: number[]) => new Set(numbers.map((n) => `${base}${n}`));
 
-  it('counts a task as done only when all its PRs are merged', () => {
-    expect(renderPlan('proj', tasks, new Set([1]))[0]).toBe('計画 proj  Phase 1: 1/3  Phase 2: 1/3');
+describe('renderPlan', () => {
+  const project = { slug: 'proj', name: 'Project' };
+  const tasks = [
+    task('1-1-1', 'todo', [1]),
+    task('1-1-2', 'todo', [1, 2]),
+    task('1-1-3', 'wip', [], 'in progress'),
+    task('2-1-1', 'done'),
+    task('2-1-2', 'todo', [], 'next one'),
+    task('2-1-3', 'todo', [], 'later'),
+  ];
+
+  it('counts a task as done when its status is done or all its PRs are merged', () => {
+    expect(renderPlan(project, tasks, merged(1))[0]).toBe('proj Project  Phase 1: 1/3  Phase 2: 1/3');
   });
 
   it('lists work in progress and the first untouched task', () => {
-    expect(renderPlan('proj', tasks, new Set([1])).slice(1)).toEqual(['着手中: 1-1-3', '次: 2-1-2 next one']);
+    expect(renderPlan(project, tasks, merged(1)).slice(1)).toEqual(['着手中: 1-1-3', '次: 2-1-2 next one']);
+  });
+
+  it('does not count dropped tasks, nor offer them as wip or next', () => {
+    const lines = renderPlan(
+      project,
+      [task('1-1-1', 'dropped'), task('1-1-2', 'done'), task('1-1-3', 'todo', [], 'c'), task('2-1-1', 'dropped')],
+      new Set(),
+    );
+    expect(lines).toEqual(['proj Project  Phase 1: 1/2', '次: 1-1-3 c']);
+  });
+
+  it('does not offer a task that has a PR, or a wip task that is done, as wip or next', () => {
+    expect(renderPlan(project, [task('1-1-1', 'wip', [5]), task('1-1-2', 'todo', [6])], merged(5)).slice(1)).toEqual([
+      '次: 未着手のタスクなし',
+    ]);
   });
 
   it('says so when nothing is left to start', () => {
-    const lines = renderPlan('proj', parsePlan('| 1-1-1 | a | done |'), new Set());
+    const lines = renderPlan(project, [task('1-1-1', 'done')], new Set());
     expect(lines[lines.length - 1]).toBe('次: 未着手のタスクなし');
   });
 });
 
+describe('resourceQuery', () => {
+  it('aliases each URL', () => {
+    const query = resourceQuery(['https://github.com/o/r/pull/1', 'https://github.com/a/b/pull/2']);
+    expect(query).toContain('pr0: resource(url: "https://github.com/o/r/pull/1") { ... on PullRequest {');
+    expect(query).toContain('pr1: resource(url: "https://github.com/a/b/pull/2")');
+  });
+});
+
 describe('renderPullRequests', () => {
-  it('groups by whose turn it is, with the task ID when the plan has one', () => {
+  it('groups by whose turn it is, with the task key when a task has the PR', () => {
     const prs = [
       pr({ number: 3, url: 'https://github.com/o/r/pull/3', reviewDecision: 'REVIEW_REQUIRED', title: 'waits' }),
       pr({ number: 2, url: 'https://github.com/o/r/pull/2', ciState: 'FAILURE', title: 'broken' }),
       pr({ number: 1, title: 'ready' }),
     ];
-    const tasks = parsePlan('| 1-3-2 | topic | #1 |');
-    expect(renderPullRequests(prs, 'main', tasks, 80)).toEqual([
+    const projects = [{ slug: 'p', tasks: [task('1-3-2', 'wip', [1])] }];
+    expect(renderPullRequests(prs, 'main', projects, 80)).toEqual([
       '▶ あなたの番 (1)',
       '  #1 1-3-2 マージ可  ready',
       '    https://github.com/o/r/pull/1',
@@ -179,6 +198,14 @@ describe('renderPullRequests', () => {
       '  #3 レビュー待ち  waits',
       '    https://github.com/o/r/pull/3',
     ]);
+  });
+
+  it('prefixes the project slug when more than one project is shown', () => {
+    const projects = [
+      { slug: 'a', tasks: [task('1-1-1', 'wip', [9])] },
+      { slug: 'b', tasks: [task('1-3-2', 'wip', [1])] },
+    ];
+    expect(renderPullRequests([pr()], 'main', projects, 80)[1]).toBe('  #1 b 1-3-2 マージ可  title');
   });
 
   it('truncates rows to the width, counting wide characters', () => {
@@ -235,7 +262,14 @@ describe('parseArgs', () => {
     expect(parseArgs(['--days', '3', '-w', '30'])).toEqual({ days: 3, watch: 30 });
   });
 
+  it('reads the project', () => {
+    expect(parseArgs(['--project', 'wf'])).toEqual({ days: 7, project: 'wf' });
+    expect(parseArgs(['-p', 'wf', '-d', '3'])).toEqual({ days: 3, project: 'wf' });
+  });
+
   it.each([
+    [['--project']],
+    [['-p', '--days']],
     [['--days']],
     [['--days', '0']],
     [['--days', 'x']],
@@ -355,6 +389,45 @@ describe('subcommands', () => {
     [['log', 'bogus'], 'unknown command: log bogus'],
   ])('%p fails with %p', (args, message) => {
     expect(cli(...args)).toEqual({ code: 1, stdout: '', stderr: `ai-board: ${message}\n` });
+  });
+
+  describe('import', () => {
+    const plan = join(root, 'plan.md');
+    const planText = '| 0-1-1 | setup | done |\n| 1-1-1 | first | #10 #11 #10 |\n| 1-1-2 | | wip |\n| 1-1-3 | third | |\n';
+    const tasks = () => json('task', 'list', 'demo');
+
+    it('adds a task per row, linking PRs of the project repo and keeping dates empty', () => {
+      writeFileSync(plan, planText);
+      expect(cli('import', 'demo', plan)).toEqual({ code: 0, stdout: 'imported 4 tasks into demo\n', stderr: '' });
+      expect(tasks().map((t: Task) => [t.key, t.name, t.status, t.prs, t.started_on, t.ended_on])).toEqual([
+        ['0-1-1', 'setup', 'done', [], null, null],
+        ['1-1-1', 'first', 'todo', ['https://github.com/owner/repo/pull/10', 'https://github.com/owner/repo/pull/11'], null, null],
+        ['1-1-2', '1-1-2', 'wip', [], null, null],
+        ['1-1-3', 'third', 'todo', [], null, null],
+      ]);
+      expect(json('project', 'show', 'demo').project.plan_path).toBe(plan);
+    });
+
+    it('prints the tasks with --json and keeps an existing plan_path', () => {
+      writeFileSync(plan, planText);
+      cli('project', 'update', 'demo', '--plan-path', '/kept.md');
+      expect(json('import', 'demo', plan)).toMatchObject([{ key: '0-1-1' }, { key: '1-1-1' }, { key: '1-1-2' }, { key: '1-1-3' }]);
+      expect(json('project', 'show', 'demo').project.plan_path).toBe('/kept.md');
+    });
+
+    it('writes nothing when a key already exists', () => {
+      writeFileSync(plan, planText);
+      cli('task', 'add', 'demo', '1-1-2', '--name', 'old');
+      expect(cli('import', 'demo', plan)).toEqual({ code: 1, stdout: '', stderr: 'ai-board: task already exists: demo 1-1-2\n' });
+      expect(tasks().map((t: Task) => t.key)).toEqual(['1-1-2']);
+      expect(json('project', 'show', 'demo').project.plan_path).toBeNull();
+    });
+
+    it('fails without a task table, or for an unknown project', () => {
+      writeFileSync(plan, '# nothing here\n');
+      expect(cli('import', 'demo', plan).stderr).toBe(`ai-board: no tasks found in ${plan}\n`);
+      expect(cli('import', 'nope', plan).stderr).toBe('ai-board: project not found: nope\n');
+    });
   });
 
   it('documents the subcommands in --help', () => {
