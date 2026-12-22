@@ -134,6 +134,9 @@ function toRow(table: string, columns: string[], values: Values): Row {
       row[column] = null;
       continue;
     }
+    if (column === 'repo' && !(/^[\w.-]+\/[\w.-]+$/.test(value) && !value.endsWith('.git'))) {
+      throw new Error(`invalid repo: ${value}`);
+    }
     if (DATES.has(column) && !isDate(value)) throw new Error(`invalid date: ${value}`);
     if (column === 'status' && !STATUSES.has(value)) throw new Error(`invalid status: ${value}`);
     if (column === 'minutes' && !(/^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0)) {

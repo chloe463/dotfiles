@@ -2,8 +2,8 @@
 
 // Shows who has to act next on my recent open PRs, and how far this repository's
 // projects have progressed. Status is derived from GitHub on every run instead of
-// being written down anywhere, so it can't go stale. Only the mapping from tasks to
-// PRs is stored, in the ai-board database.
+// being written down anywhere, so it can't go stale. Only the tasks, their stored
+// status and their PR URLs are kept, in the ai-board database.
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -68,8 +68,9 @@ export function classify(pr: PullRequest, defaultBranch: string, openPrs: PullRe
   return { ball: 'human', label: 'マージ可' };
 }
 
-// Only `import` reads a plan now. Task rows look like `| 1-3-2 | topic | #123 |`. The last cell holds the PR
-// numbers, or `done` / `wip` for a task without a PR.
+// Only `import` reads a plan. Task rows look like `| 1-3-2 | topic | #123 |`.
+// The last cell holds the PR numbers, or `done` / `wip` for a task without
+// a PR.
 export function parsePlan(markdown: string): Task[] {
   const tasks: Task[] = [];
   for (const line of markdown.split('\n')) {
@@ -87,9 +88,13 @@ export function parsePlan(markdown: string): Task[] {
   return tasks;
 }
 
-// `merged` holds the URLs of merged PRs.
+// GitHub treats owner and repo names case-insensitively, so PR URLs are compared
+// lowercased. Stored and displayed URLs keep their case.
+const urlKey = (url: string) => url.toLowerCase();
+
+// `merged` holds the lowercased URLs of merged PRs.
 function isDone(task: store.Task, merged: Set<string>): boolean {
-  return task.status === 'done' || (task.prs.length > 0 && task.prs.every((url) => merged.has(url)));
+  return task.status === 'done' || (task.prs.length > 0 && task.prs.every((url) => merged.has(urlKey(url))));
 }
 
 export function renderPlan(project: { slug: string; name: string }, allTasks: store.Task[], merged: Set<string>): string[] {
@@ -142,7 +147,9 @@ export function renderPullRequests(
     if (rows.length === 0) continue;
     lines.push(`▶ ${heading} (${rows.length})`);
     for (const { pr, status } of rows) {
-      const owner = projects.flatMap((project) => project.tasks.map((task) => ({ project, task }))).find(({ task }) => task.prs.includes(pr.url));
+      const owner = projects
+        .flatMap((project) => project.tasks.map((task) => ({ project, task })))
+        .find(({ task }) => task.prs.some((url) => urlKey(url) === urlKey(pr.url)));
       const label = owner ? `${projects.length > 1 ? `${owner.project.slug} ` : ''}${owner.task.key} ` : '';
       const row = `  #${pr.number} ${label}${status.label}  ${pr.title}`;
       lines.push(truncate(row, width));
@@ -245,26 +252,49 @@ function fetchPullRequests(owner: string, name: string, since: string): { defaul
   };
 }
 
-// `urls` are validated PR URLs (see addTaskPrs), so they can go into the query as they are.
-export function resourceQuery(urls: string[]): string {
-  const fields = urls
-    .map((url, i) => `pr${i}: resource(url: "${url}") { ... on PullRequest { ${PULL_REQUEST_FIELDS} } }`)
-    .join(' ');
-  return `query { ${fields} }`;
+// `urls` are validated PR URLs (see addTaskPrs), so what is taken from them can go
+// into the query as it is. `repository(owner:, name:)` rather than `resource(url:)`:
+// resource() is case-sensitive on the owner and returns null for a differently
+// cased URL, while repository() is not.
+export function pullRequestsQuery(urls: string[]): string {
+  const fields = urls.map((url, i) => {
+    const [, owner, name, number] = url.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/)!;
+    return `pr${i}: repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${number}) { ${PULL_REQUEST_FIELDS} } }`;
+  });
+  return `query { ${fields.join(' ')} }`;
 }
 
-// PRs the tasks name but the search didn't return: merged ones count towards
-// progress, and open ones are older than the window but still part of the
-// current work, so they go on the board too. A URL that isn't a PR, or that
-// can't be found, is skipped rather than hiding the whole board.
-function fetchTaskPullRequests(urls: string[]): { merged: Set<string>; open: PullRequest[] } {
-  if (urls.length === 0) return { merged: new Set(), open: [] };
-  const data = graphqlAllowingNotFound<Record<string, PullRequestNode | null>>(resourceQuery(urls));
-  const nodes = Object.values(data).filter((node): node is PullRequestNode => node != null && 'number' in node);
+// Splits what `pullRequestsQuery(urls)` returned. Merged ones count towards
+// progress, and open ones are older than the window but still part of the current
+// work, so they go on the board too. A URL whose repository or PR can't be found
+// (an issue number, say) is `unresolved`, so it is reported without hiding the
+// whole board. A closed PR is resolved, and in none of the three.
+export function resolvePullRequests(
+  data: Record<string, { pullRequest: PullRequestNode | null } | null>,
+  urls: string[],
+): { merged: Set<string>; open: PullRequest[]; unresolved: string[] } {
+  const nodes = urls.map((_, i) => data[`pr${i}`]?.pullRequest ?? null);
   return {
-    merged: new Set(nodes.filter((node) => node.state === 'MERGED').map((node) => node.url)),
-    open: nodes.filter((node) => node.state === 'OPEN').map(toPullRequest),
+    merged: new Set(urls.filter((_, i) => nodes[i]?.state === 'MERGED').map(urlKey)),
+    open: nodes.filter((node): node is PullRequestNode => node?.state === 'OPEN').map(toPullRequest),
+    unresolved: urls.filter((_, i) => nodes[i] === null),
   };
+}
+
+function fetchTaskPullRequests(urls: string[]) {
+  if (urls.length === 0) return resolvePullRequests({}, []);
+  return resolvePullRequests(graphqlAllowingNotFound<Parameters<typeof resolvePullRequests>[0]>(pullRequestsQuery(urls)), urls);
+}
+
+// `--project` shows that project even if it has ended. Otherwise, the projects of
+// `repo` that are still going, in the order given.
+export function selectProjects(projects: store.Project[], repo: string, slug?: string): store.Project[] {
+  if (slug === undefined) {
+    return projects.filter((project) => !project.ended_on && project.repo.toLowerCase() === repo.toLowerCase());
+  }
+  const project = projects.find((candidate) => candidate.slug === slug);
+  if (!project) throw new Error(`project not found: ${slug}`);
+  return [project];
 }
 
 function currentRepo(): { owner: { login: string }; name: string } {
@@ -277,22 +307,21 @@ function render(width: number, days: number, projectSlug?: string): string {
   const db = store.openDb();
   let projects: { slug: string; name: string; tasks: store.Task[] }[];
   try {
-    const found = projectSlug
-      ? [store.getProject(db, projectSlug)]
-      : store.listProjects(db, false).filter((project) => project.repo.toLowerCase() === repo.toLowerCase());
-    projects = found.map((project) => ({ slug: project.slug, name: project.name, tasks: store.listTasks(db, project.slug) }));
+    projects = selectProjects(store.listProjects(db, true), repo, projectSlug).map((project) => ({ slug: project.slug, name: project.name, tasks: store.listTasks(db, project.slug) }));
   } finally {
     db.close();
   }
 
   const { defaultBranch, prs: recent } = fetchPullRequests(owner.login, name, sinceDate(new Date(), days));
-  const found = new Set(recent.map((pr) => pr.url));
-  const others = [...new Set(projects.flatMap((project) => project.tasks.flatMap((task) => task.prs)))].filter((url) => !found.has(url));
-  const { merged, open } = fetchTaskPullRequests(others);
+  const found = new Set(recent.map((pr) => urlKey(pr.url)));
+  const taskUrls = projects.flatMap((project) => project.tasks.flatMap((task) => task.prs));
+  const others = [...new Map(taskUrls.map((url) => [urlKey(url), url])).values()].filter((url) => !found.has(urlKey(url)));
+  const { merged, open, unresolved } = fetchTaskPullRequests(others);
 
   const lines = renderPullRequests([...recent, ...open], defaultBranch, projects, width);
   if (projects.length === 0) lines.push('', 'このリポジトリの進行中のプロジェクトはありません');
   for (const project of projects) lines.push('', ...renderPlan(project, project.tasks, merged));
+  if (unresolved.length > 0) lines.push('', `解決できない PR: ${unresolved.join(' ')}`);
   return lines.join('\n');
 }
 
@@ -320,7 +349,7 @@ export function parseArgs(args: string[]): Options {
       options.days = positive(args[++i], 'days');
     } else if (arg === '--project' || arg === '-p') {
       const next = args[++i];
-      if (next === undefined || next.startsWith('-')) throw new Error(`invalid project: ${next}`);
+      if (next === undefined || next.startsWith('-')) throw new Error(`missing value for ${arg}`);
       options.project = next;
     } else {
       throw new Error(`unknown argument: ${arg}`);
@@ -497,7 +526,8 @@ function usage(): never {
 Usage:
     ai-board [--project slug] [--days days] [--watch [seconds]]
 Options:
-    --project, -p   show only this project, even if it has ended
+    --project, -p   show only this project, even if it has ended (recent PRs are still
+                    those of the current repository)
     --days, -d      show PRs created in the last ${DEFAULT_DAYS} days, or the given number of days
     --watch, -w     redraw every ${DEFAULT_INTERVAL_SECONDS} seconds, or the given number of seconds
     --help, -h      print this

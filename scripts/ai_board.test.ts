@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, describe, it } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { localDate, type Task } from './ai_board_db';
+import { localDate, type Project, type Task } from './ai_board_db';
 import {
   classify,
   countUncheckedTestPlanItems,
@@ -11,7 +11,9 @@ import {
   parsePlan,
   renderPlan,
   renderPullRequests,
-  resourceQuery,
+  resolvePullRequests,
+  selectProjects,
+  pullRequestsQuery,
   searchQuery,
   sinceDate,
   type PullRequest,
@@ -171,11 +173,82 @@ describe('renderPlan', () => {
   });
 });
 
-describe('resourceQuery', () => {
-  it('aliases each URL', () => {
-    const query = resourceQuery(['https://github.com/o/r/pull/1', 'https://github.com/a/b/pull/2']);
-    expect(query).toContain('pr0: resource(url: "https://github.com/o/r/pull/1") { ... on PullRequest {');
-    expect(query).toContain('pr1: resource(url: "https://github.com/a/b/pull/2")');
+describe('URL case', () => {
+  it('counts a merged PR as done even if the stored URL differs in case', () => {
+    const stored = { ...task('1-1-1', 'todo'), prs: ['https://github.com/O/R/pull/1'] };
+    expect(renderPlan({ slug: 'p', name: 'P' }, [stored], merged(1))[0]).toBe('p P  Phase 1: 1/1');
+  });
+
+  it('labels an open PR with its task even if the stored URL differs in case', () => {
+    const stored = { ...task('1-3-2', 'wip'), prs: ['https://github.com/O/R/pull/1'] };
+    expect(renderPullRequests([pr()], 'main', [{ slug: 'p', tasks: [stored] }], 80)[1]).toBe('  #1 1-3-2 マージ可  title');
+  });
+});
+
+describe('resolvePullRequests', () => {
+  const node = (n: number, state: string) => ({
+    pullRequest: {
+      number: n, url: `${base}${n}`, state, reviewRequests: { totalCount: 0 }, reviewThreads: { nodes: [] },
+      commits: { nodes: [] },
+    },
+  }) as never;
+  const urls = [1, 2, 3, 4, 5, 6, 7].map((n) => `${base}${n}`);
+  const data = {
+    pr0: node(1, 'OPEN'),
+    pr1: node(2, 'MERGED'),
+    pr2: node(3, 'CLOSED'),
+    pr3: { pullRequest: null }, // an issue number or a missing PR
+    pr4: null, // a missing repository
+    pr5: {} as never,
+    // pr6 is missing from the data altogether.
+  };
+
+  it('sorts nodes into merged, open and unresolved', () => {
+    const result = resolvePullRequests(data, urls);
+    expect([...result.merged]).toEqual([`${base}2`]);
+    expect(result.open.map((p) => p.number)).toEqual([1]);
+    expect(result.unresolved).toEqual([`${base}4`, `${base}5`, `${base}6`, `${base}7`]);
+  });
+
+  it('keys merged on the stored URL, lowercased, not on the one GitHub returns', () => {
+    const stored = 'https://github.com/O/R/pull/2';
+    expect([...resolvePullRequests({ pr0: node(2, 'MERGED') }, [stored]).merged]).toEqual([stored.toLowerCase()]);
+  });
+
+  it('has nothing unresolved when every URL resolves, even a closed PR', () => {
+    expect(resolvePullRequests({ pr0: node(3, 'CLOSED') }, [`${base}3`])).toEqual({
+      merged: new Set(), open: [], unresolved: [],
+    });
+  });
+});
+
+describe('selectProjects', () => {
+  const project = (slug: string, repo: string, ended_on: string | null = null): Project => ({
+    id: 1, slug, name: slug, summary: null, repo, manager_session: null, umbrella_issue_url: null,
+    plan_path: null, started_on: null, ended_on,
+  });
+  const all = [project('a', 'Owner/Repo'), project('b', 'owner/repo', '2026-12-01'), project('c', 'x/y')];
+
+  it('picks the going projects of the repository, ignoring case', () => {
+    expect(selectProjects(all, 'owner/REPO').map((p) => p.slug)).toEqual(['a']);
+  });
+
+  it('shows an ended project when asked for it, whatever its repository', () => {
+    expect(selectProjects(all, 'owner/repo', 'b').map((p) => p.slug)).toEqual(['b']);
+    expect(selectProjects(all, 'owner/repo', 'c').map((p) => p.slug)).toEqual(['c']);
+  });
+
+  it('fails for an unknown slug', () => {
+    expect(() => selectProjects(all, 'owner/repo', 'nope')).toThrow('project not found: nope');
+  });
+});
+
+describe('pullRequestsQuery', () => {
+  it('asks for each PR through its repository, aliased, in one query', () => {
+    const query = pullRequestsQuery(['https://github.com/o/r/pull/1', 'https://github.com/A/b.c/pull/22']);
+    expect(query).toContain('pr0: repository(owner: "o", name: "r") { pullRequest(number: 1) {');
+    expect(query).toContain('pr1: repository(owner: "A", name: "b.c") { pullRequest(number: 22) {');
+    expect(query).not.toContain('resource(');
   });
 });
 
@@ -260,6 +333,10 @@ describe('parseArgs', () => {
   it('does not take the next flag as the interval', () => {
     expect(parseArgs(['-w', '--days', '3'])).toEqual({ days: 3, watch: 60 });
     expect(parseArgs(['--days', '3', '-w', '30'])).toEqual({ days: 3, watch: 30 });
+  });
+
+  it('names the flag when its value is missing', () => {
+    expect(() => parseArgs(['-p'])).toThrow('missing value for -p');
   });
 
   it('reads the project', () => {
@@ -353,6 +430,10 @@ describe('subcommands', () => {
     expect(json('project', 'end', 'demo').ended_on).toBe(localDate());
   });
 
+  it('accepts a valid repo', () => {
+    expect(json('project', 'update', 'demo', '--repo', 'My-Org/my.repo_1').repo).toBe('My-Org/my.repo_1');
+  });
+
   it('refuses to end a project twice, keeping the first date', () => {
     cli('project', 'update', 'demo', '--ended-on', '2026-12-01');
     expect(cli('project', 'end', 'demo')).toEqual({
@@ -378,6 +459,9 @@ describe('subcommands', () => {
     [['project', 'update', 'demo', '--name', '--json'], 'missing value for --name'],
     [['project', 'update', 'demo', '--name', ''], 'name cannot be empty'],
     [['project', 'update', 'demo'], 'nothing to update'],
+    [['project', 'update', 'demo', '--repo', 'https://github.com/o/n'], 'invalid repo: https://github.com/o/n'],
+    [['project', 'update', 'demo', '--repo', 'o/n.git'], 'invalid repo: o/n.git'],
+    [['project', 'add', 'other', '--name', 'x', '--repo', 'o/n.git'], 'invalid repo: o/n.git'],
     [['project', 'show', 'nope'], 'project not found: nope'],
     [['project', 'add', 'demo', '--name', 'x', '--repo', 'o/r'], 'project already exists: demo'],
     [['project', 'add', 'other', '--repo', 'o/r'], 'name is required'],
