@@ -97,7 +97,10 @@ describe('ai-plan', () => {
   });
 
   it('fails for a project without a plan_path', () => {
-    expect(run(['p'], root, { STUB_LIST: projects(['p', null]) }).status).toBe(1);
+    const result = run(['p'], root, { STUB_LIST: projects(['p', null]) });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('has no plan_path');
     expect(existsSync(record)).toBe(false);
   });
 
@@ -111,7 +114,7 @@ describe('ai-plan', () => {
 
   it('opens the only project whose plan is in this checkout', () => {
     git('init', '-q');
-    const list = projects(['mine', join(repo, '.ai_logs/projects/mine/plan.md')], ['other', '/elsewhere/.ai_logs/projects/o/plan.md']);
+    const list = projects(['mine', join(repo, '.ai_logs/projects/mine/plan.md')], ['none', null], ['other', '/elsewhere/.ai_logs/projects/o/plan.md']);
 
     expect(run([], repo, { STUB_LIST: list }).status).toBe(0);
     expect(opened().at(-1)).toBe(join(repo, '.ai_logs/projects/mine/plan.md'));
@@ -135,7 +138,7 @@ describe('ai-plan', () => {
 
   it('lists the slugs when several projects match', () => {
     git('init', '-q');
-    const list = projects(['a', join(repo, '.ai_logs/projects/a/plan.md')], ['b', join(repo, '.ai_logs/projects/b/plan.md')]);
+    const list = projects(['a', join(repo, '.ai_logs/projects/a/plan.md')], ['none', null], ['b', join(repo, '.ai_logs/projects/b/plan.md')]);
 
     const result = run([], repo, { STUB_LIST: list });
 
@@ -148,7 +151,7 @@ describe('ai-plan', () => {
   it('explains how to register a project when none matches, including plans of another repository', () => {
     git('init', '-q');
 
-    for (const list of ['[]', projects(['x', '/elsewhere/.ai_logs/projects/x/plan.md'])]) {
+    for (const list of ['[]', projects(['none', null], ['x', '/elsewhere/.ai_logs/projects/x/plan.md'])]) {
       const result = run([], repo, { STUB_LIST: list });
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('ai-board project add');
@@ -167,8 +170,30 @@ describe('ai-plan', () => {
     }
   });
 
-  it('fails on a missing file path outside a repository', () => {
-    expect(run([], root).status).toBe(1);
+  it('fails without an argument outside a repository', () => {
+    const result = run([], root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('not inside a git repository');
+    expect(existsSync(record)).toBe(false);
+  });
+
+  it('fails when the plan_path of a project does not exist', () => {
+    const result = run(['p'], root, { STUB_LIST: projects(['p', '/nonexistent/plan.md']) });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('file not found');
+    expect(existsSync(record)).toBe(false);
+  });
+
+  it('treats a missing argument that looks like a path as a file, without calling ai-board', () => {
+    for (const arg of ['dir/plan', 'missing.md']) {
+      const result = run([arg], root, { STUB_FAIL: '1' });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('file not found');
+      expect(result.stderr).not.toContain('database is locked');
+    }
     expect(existsSync(record)).toBe(false);
   });
 

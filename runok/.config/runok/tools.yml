@@ -186,7 +186,7 @@ rules:
       - allow: 'hunk session list'
       - allow: 'hunk session comment add --file a.ts --line 1 --body x'
 
-  # ── ai-board (PR and project status; writes only to the local SQLite DB, and has no delete command) ──
+  # ── ai-board (PR and project status; writes only to the local SQLite DB, where updates can overwrite or clear values, and has no delete command) ──
   - allow: 'ai-board *'
     tests:
       - allow: 'ai-board'

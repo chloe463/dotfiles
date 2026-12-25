@@ -148,7 +148,7 @@ Several projects run in parallel. If the conversation doesn't say which one is m
 
 ### Starting a project
 
-When starting work split into numbered tasks, register it (the slug is the name of its `.ai_logs/projects/<project>` directory; `--plan-path` is absolute):
+When starting work split into numbered tasks, register it (the slug is the name of its `.ai_logs/projects/<project>` directory; `--plan-path` is absolute). Run `project add` inside the project's repository, or pass `--repo owner/name`:
 
 ```bash
 ai-board project add <slug> --name <name> --summary <text> --manager-session <session name> \

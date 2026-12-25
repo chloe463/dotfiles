@@ -30,7 +30,8 @@ plan_of() {
     jq -r '.project.plan_path // empty' <<< "${json}"
 }
 
-if (($# == 1)) && [[ -f "$1" ]]; then
+# An argument that looks like a path is a file, even a missing one: no ai-board call.
+if (($# == 1)) && [[ -f "$1" || "$1" == */* || "$1" == *.md ]]; then
     file="$1"
 elif (($# == 1)); then
     file=$(plan_of "$1")
