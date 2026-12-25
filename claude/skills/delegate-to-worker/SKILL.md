@@ -74,6 +74,8 @@ herdr agent prompt <name> "Read the following task brief and work according to i
 
 - **Right after startup, the prompt you passed may remain in the input box without being submitted** (2026-10-30). If `herdr agent wait <name> --until working --timeout 30000` doesn't reach `working`, look at the input box with `herdr agent read <name> --source visible`, and if the text is still there, send `herdr agent send-keys <name> Enter`
 
+- Once the worker is running, mark the task: `ai-board task update <slug> <key> --status wip`. If the project isn't clear from the conversation, see "Project layout" in the `ai-logs-workflow` skill
+
 ## 4. Wait
 
 Run the following with `run_in_background` and wait for the notification (don't poll):
@@ -100,7 +102,7 @@ herdr agent wait <name> --until idle --until done --until blocked --timeout 3600
 ## 6. Once the PR exists
 
 - Check **that the base is correct** with `gh pr list --head <branch> --json number,url,baseRefName` (for a stacked PR, it is the base PR's branch)
-- **Record the PR number in the task's row of the plan's task table right away** (`| 1-3-2 | topic | #123 |`). `ai-board` joins PRs to tasks through this table, so leaving it for cleanup makes the board wrong
+- **Record the PR on the task right away** with `ai-board task pr <slug> <key> <PR URL>`. `ai-board` joins PRs to tasks through this, so leaving it for cleanup makes the board wrong
 - Check the PR body and commits yourself too: the guard that denies issue-closing keywords can't see piped text or URL references (`Fixes https://github.com/o/r/issues/1`)
 - **Marking it ready**: the PR stays a draft until the user approves the work, then run `gh pr ready <PR>` (it asks). The first time you delegate in a repository, check whether its previews, CI and AI reviewers run on drafts. If they don't, ask the user to mark PRs ready as soon as they exist, since manual testing and AI review wait on them
 - If the project has PR previews, before manual testing have the user check that the commit hash in the preview comment matches the PR's head
@@ -150,6 +152,7 @@ Handle them as GitHub stacked PRs with `gh stack` (a GitHub CLI extension; see t
   - The links (e.g. `.husky/_`) remain as untracked files, so removal is refused with `dirty_worktree_requires_force`. Check with `git -C <worktree> status --short` that **only the links remain**, and that nothing is unpushed: `git -C <worktree> rev-parse HEAD` must equal the PR's `headRefOid` (`gh pr view <PR> --json headRefOid`). Don't use `@{u}..HEAD` here: after a merge the upstream branch is usually already deleted. Then remove with `--force` (removing links doesn't delete their targets)
   - If changes other than the links remain, don't remove it; tell the user
   - Close the reviewer pane too (`request-review` §6)
+- Mark the task only once **all** of its PRs are merged (`ai-board task list <slug>` shows them); while another PR of it is open or still to come, leave it `wip`. Then: `ai-board task update <slug> <key> --status done --ended-on <YYYY-MM-DD, local time>`. `mergedAt` from `gh pr view <PR> --json mergedAt` is UTC, so convert it. The board already counts a task as done once all its PRs are merged, but this keeps the end date. For a task that was called off, use `--status dropped`
 - Update the brief's "Result"
 - Grep the plan for TODOs that mention the merged task's ID or PR number, and strike through the ones the PR settled, noting how (e.g. `~~TODO …~~（済: #123）`). TODOs are scattered across the plan's dated sections, so they go stale unless checked at each merge (2026-12-11: 10 of them were already done when the plan was tidied)
 

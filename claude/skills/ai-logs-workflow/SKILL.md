@@ -137,26 +137,34 @@ Confirm the file location to the user after creation.
 Work split into numbered tasks gets a project directory, so its files don't scatter across dates:
 
 ```
-.ai_logs/projects/<project>/YYYYMMDD_plan.md                the plan, with the task table
+.ai_logs/projects/<project>/YYYYMMDD_plan.md                the plan: design, rationale and cautions
 .ai_logs/projects/<project>/tasks/YYYYMMDD_<id>-<topic>.md  task briefs for workers
 .ai_logs/projects/<project>/reviews/YYYYMMDD_pr<n>.md       review comments and reply drafts
-.ai_logs/current -> projects/<project>                      the project being worked on
 ```
 
-Switch projects with `ln -sfn projects/<project> .ai_logs/current`. `ai-board` and `ai-plan` (the plan viewer, also started by `ai-layout`) both read the plan from `.ai_logs/current/`: the newest `YYYYMMDD_plan.md`, or `plan.md`. The date is when the file was created. The viewer follows edits to the plan, but has to be reopened after switching projects.
+The task list, which PR belongs to which task, and the working time live in the `ai-board` database, not in the plan. The plan holds only prose and refers to a task by its key (`1-3-2`). Only the design session (manager) writes to the database; workers and reviewers don't. PR status (CI, review, merged or not) is never stored: `ai-board` reads it from GitHub. `ai-plan [slug]` opens a project's plan (the `plan_path` of the project) in a read-only viewer that follows edits.
 
-The plan's task table is the only place that records which PR belongs to which task. Don't write PR status or progress into it: `ai-board` derives those from GitHub.
+Several projects run in parallel. If the conversation doesn't say which one is meant, look at `ai-board project list`, and ask the user if that doesn't settle it.
 
-```markdown
-| Task | Topic | PR |
-|---|---|---|
-| 1-3-1 | merged or open work | #123 #124 |
-| 1-3-2 | being implemented, no PR yet | wip |
-| 1-3-3 | finished without a PR | done |
-| 1-3-4 | not started | |
+### Starting a project
+
+When starting work split into numbered tasks, register it (the slug is the name of its `.ai_logs/projects/<project>` directory; `--plan-path` is absolute). Run `project add` inside the project's repository, or pass `--repo owner/name`:
+
+```bash
+ai-board project add <slug> --name <name> --summary <text> --manager-session <session name> \
+  --plan-path <absolute path of the plan> [--umbrella-issue-url <url>]
+ai-board task add <slug> <key> --name <name> [--purpose <text>] [--goal <text>]   # once per task
 ```
 
-A task counts as done when all its PRs are merged. Projects started before this layout stay where they are.
+### Moving an unregistered project
+
+A project that has a plan with a task table but is not in the database is moved like this. **Ask the user first**, because the plan gets rewritten:
+
+1. `ai-board project add <slug> ...` as above
+2. `ai-board import <slug> <plan.md>` adds the table's rows as tasks (it sets no start or end dates)
+3. Remove the task table from the plan
+
+Projects started before the `projects/` layout stay where they are.
 
 ## File Naming Convention
 
@@ -195,7 +203,7 @@ Files outside a project directory follow this hierarchical format:
 
 A reference like `// see .ai_logs/2026/02/20260208_api_refactoring.md` is meaningless to anyone else — the file doesn't exist outside this machine. If context, rationale, or a decision recorded in an `.ai_logs` document needs to reach other people, copy the relevant substance directly into the comment, commit message, or PR description as prose.
 
-This applies no matter who writes the text: a worker implementing a task brief, or a reply drafted under `reviews/` and posted later. Text that stays on this machine is fine — a task brief may link the plan or a common rules file, and the plan's task table may list PR numbers.
+This applies no matter who writes the text: a worker implementing a task brief, or a reply drafted under `reviews/` and posted later. Text that stays on this machine is fine — a task brief may link the plan or a common rules file.
 
 ## Best Practices
 
