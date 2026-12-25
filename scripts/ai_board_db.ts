@@ -134,6 +134,9 @@ function toRow(table: string, columns: string[], values: Values): Row {
       row[column] = null;
       continue;
     }
+    if (column === 'repo' && !(/^[\w.-]+\/[\w.-]+$/.test(value) && !value.endsWith('.git'))) {
+      throw new Error(`invalid repo: ${value}`);
+    }
     if (DATES.has(column) && !isDate(value)) throw new Error(`invalid date: ${value}`);
     if (column === 'status' && !STATUSES.has(value)) throw new Error(`invalid status: ${value}`);
     if (column === 'minutes' && !(/^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0)) {
@@ -274,10 +277,10 @@ export function updateTask(db: Database, slug: string, key: string, values: Valu
   );
 }
 
+const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
+
 export function addTaskPrs(db: Database, slug: string, key: string, urls: string[]): Task {
-  for (const url of urls) {
-    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url)) throw new Error(`invalid PR URL: ${url}`);
-  }
+  for (const url of urls) if (!PR_URL.test(url)) throw new Error(`invalid PR URL: ${url}`);
   return db.transaction(() => {
     const task = getTask(db, slug, key);
     for (const url of urls) db.run('INSERT OR IGNORE INTO task_prs (task_id, url) VALUES (?, ?)', [task.id, url]);
@@ -295,4 +298,28 @@ export function listLogs(db: Database, slug: string): WorkLog[] {
   return db
     .query<WorkLog, [number]>('SELECT * FROM work_logs WHERE project_id = ? ORDER BY date DESC, id DESC')
     .all(getProject(db, slug).id);
+}
+
+// All or nothing: a key that already exists fails the whole import. Dates are left
+// empty on purpose, since updateTask would stamp past tasks with today.
+export function importTasks(
+  db: Database,
+  slug: string,
+  rows: { key: string; name: string; status: string; prNumbers: number[] }[],
+  planPath: string,
+): Task[] {
+  return db.transaction(() => {
+    const project = getProject(db, slug);
+    const tasks = rows.map((row) => {
+      const task = addTask(db, slug, row.key, { name: row.name, status: row.status });
+      const prs = [...new Set(row.prNumbers)].map((n) => `https://github.com/${project.repo}/pull/${n}`);
+      for (const url of prs) {
+        if (!PR_URL.test(url)) throw new Error(`invalid PR URL: ${url}`);
+        db.run('INSERT INTO task_prs (task_id, url) VALUES (?, ?)', [task.id, url]);
+      }
+      return { ...task, prs };
+    });
+    db.run('UPDATE projects SET plan_path = ? WHERE id = ? AND plan_path IS NULL', [planPath, project.id]);
+    return tasks;
+  }).immediate();
 }
