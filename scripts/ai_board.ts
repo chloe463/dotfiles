@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as store from './ai_board_db';
+import { DEFAULT_PORT, parseServeArgs, startServer } from './ai_board_web';
 import {
   classify,
   fetchPullRequests,
@@ -344,12 +345,14 @@ function usage(): never {
   console.log(`ai-board - Show who has to act next on your open PRs and the progress of this repository's projects.
 Usage:
     ai-board [--project slug] [--days days] [--watch [seconds]]
+    ai-board serve [--port ${DEFAULT_PORT}]
 Options:
     --project, -p   show only this project, even if it has ended (recent PRs are still
                     those of the current repository)
     --days, -d      show PRs created in the last ${DEFAULT_DAYS} days, or the given number of days
     --watch, -w     redraw every ${DEFAULT_INTERVAL_SECONDS} seconds, or the given number of seconds
     --help, -h      print this
+    serve           show the projects in a browser, read-only, on 127.0.0.1 (port ${DEFAULT_PORT} unless --port)
 Open PRs the tasks name are shown however old they are.
 The in-progress projects of the current repository are read from the database below.
 
@@ -377,6 +380,17 @@ async function main() {
   if (['project', 'task', 'log', 'import'].includes(args[0])) {
     try {
       console.log(runCommand(args));
+    } catch (error) {
+      console.error(`ai-board: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+  if (args[0] === 'serve') {
+    if (args.includes('--help') || args.includes('-h')) usage();
+    try {
+      const server = startServer(parseServeArgs(args.slice(1)).port);
+      console.log(`ai-board: serving http://127.0.0.1:${server.port}/ (Ctrl-C to stop)`);
     } catch (error) {
       console.error(`ai-board: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
