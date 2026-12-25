@@ -3,21 +3,17 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { localDate, type Project, type Task } from './ai_board_db';
+import { parseArgs, parsePlan, renderPlan, renderPullRequests, selectProjects } from './ai_board';
 import {
   classify,
   countUncheckedTestPlanItems,
   dataIfOnlyNotFound,
-  parseArgs,
-  parsePlan,
-  renderPlan,
-  renderPullRequests,
-  resolvePullRequests,
-  selectProjects,
   pullRequestsQuery,
+  resolvePullRequests,
   searchQuery,
   sinceDate,
   type PullRequest,
-} from './ai_board';
+} from './ai_board_github';
 
 function pr(overrides: Partial<PullRequest> = {}): PullRequest {
   return {
