@@ -186,10 +186,12 @@ rules:
       - allow: 'hunk session list'
       - allow: 'hunk session comment add --file a.ts --line 1 --body x'
 
-  # ── ai-board (read-only PR and plan status) ──
+  # ── ai-board (PR and project status; writes only to the local SQLite DB, and has no delete command) ──
   - allow: 'ai-board *'
     tests:
       - allow: 'ai-board'
+      - allow: 'ai-board task update p 1-1 --status wip'
+      - allow: 'ai-board log add p --minutes 30 --summary x'
 
   # ── herdr (terminal multiplexer for agents) ──
   - allow: 'herdr status|notification *'

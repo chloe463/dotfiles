@@ -2,14 +2,14 @@
 # Opens a plan as a rendered, read-only preview: nvim with modifications turned
 # off (`-M`) and no swap file (`-n`), so opening a file being edited elsewhere
 # doesn't warn, re-checking the file every 2 seconds so it follows edits.
-# AI_PLAN_VIEWER enables the plugins only this viewer uses. It doesn't notice
-# `.ai_logs/current` pointing at another project, so reopen it after switching.
+# AI_PLAN_VIEWER enables the plugins only this viewer uses. Plans are found
+# through `ai-board`, which keeps each project's plan_path.
 set -euo pipefail
 
 usage() {
-    echo "Usage: ai-plan [file]"
-    echo "Without a file, opens the current project's plan: the newest"
-    echo "YYYYMMDD_plan.md, or plan.md, in .ai_logs/current of the main checkout."
+    echo "Usage: ai-plan [file|project-slug]"
+    echo "Without an argument, opens the plan of the one in-progress project whose"
+    echo "plan is under .ai_logs/ of the main checkout (see 'ai-board project list')."
 }
 
 case "${1:-}" in
@@ -23,22 +23,42 @@ if (($# > 1)); then
     exit 1
 fi
 
-if (($# == 1)); then
+# Prints the plan_path of a project; ai-board's own error stays visible.
+plan_of() {
+    local json
+    json=$(ai-board project show "$1" --json) || exit 1
+    jq -r '.project.plan_path // empty' <<< "${json}"
+}
+
+if (($# == 1)) && [[ -f "$1" ]]; then
     file="$1"
+elif (($# == 1)); then
+    file=$(plan_of "$1")
+    if [[ -z "${file}" ]]; then
+        echo "ai-plan: not a file, and project '$1' has no plan_path." >&2
+        exit 1
+    fi
 else
     # `.ai_logs` lives in the main checkout, so resolve it from a worktree too.
     if ! common_dir=$(git rev-parse --git-common-dir 2> /dev/null); then
-        echo "ai-plan: not inside a git repository. Pass a file instead." >&2
+        echo "ai-plan: not inside a git repository. Pass a file or a project slug instead." >&2
         exit 1
     fi
-    project_dir="$(cd "${common_dir}/.." && pwd)/.ai_logs/current"
-    plan=$(ls -1 "${project_dir}" 2> /dev/null | grep -E '^([0-9]{8}_)?plan\.md$' | sort | tail -n 1 || true)
-    if [[ -z "${plan}" ]]; then
-        echo "ai-plan: no plan found in ${project_dir}." >&2
-        echo "Point it at a project with: ln -sfn projects/<project> .ai_logs/current" >&2
+    logs_dir="$(cd "${common_dir}/.." && pwd)/.ai_logs/"
+    json=$(ai-board project list --json) || exit 1
+    # Not filtered by repo: that would need gh. The plan's location is enough.
+    candidates=$(jq -r --arg dir "${logs_dir}" '.[] | select((.plan_path // "") | startswith($dir)) | "\(.slug)\t\(.plan_path)"' <<< "${json}")
+    count=$(grep -c . <<< "${candidates}" || true)
+    if ((count == 0)); then
+        echo "ai-plan: no project has a plan under ${logs_dir}." >&2
+        echo "Register one with: ai-board project add <slug> --name <name> --plan-path <path>" >&2
+        exit 1
+    elif ((count > 1)); then
+        echo "ai-plan: several projects have a plan here. Open one with: ai-plan <slug>" >&2
+        cut -f1 <<< "${candidates}" | sed 's/^/  /' >&2
         exit 1
     fi
-    file="${project_dir}/${plan}"
+    file=$(cut -f2 <<< "${candidates}")
 fi
 
 if [[ ! -f "${file}" ]]; then

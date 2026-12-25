@@ -2,7 +2,7 @@ import { expect, describe, it, beforeEach, afterEach } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 // Runs the real script with a stub `nvim` that records how it was started.
 
@@ -20,6 +20,20 @@ beforeEach(() => {
   mkdirSync(join(root, 'bin'));
   writeFileSync(join(root, 'bin/nvim'), `#!/bin/bash\n{ echo "viewer=$AI_PLAN_VIEWER"; printf '%s\\n' "$@"; } > "${record}"\n`);
   chmodSync(join(root, 'bin/nvim'), 0o755);
+  // Stub `ai-board`: `list` prints $STUB_LIST, `show <slug>` looks it up there; STUB_FAIL makes both fail.
+  writeFileSync(
+    join(root, 'bin/ai-board'),
+    `#!/bin/bash
+if [ -n "$STUB_FAIL" ]; then echo "ai-board: database is locked" >&2; exit 1; fi
+[ "$1 $2" = "project list" ] && { echo "$STUB_LIST"; exit 0; }
+if [ "$1 $2" = "project show" ]; then
+  jq -e --arg s "$3" '{project: .[] | select(.slug == $s)}' <<< "$STUB_LIST" || { echo "ai-board: project not found: $3" >&2; exit 1; }
+  exit 0
+fi
+exit 2
+`,
+  );
+  chmodSync(join(root, 'bin/ai-board'), 0o755);
 });
 
 afterEach(() => {
@@ -34,16 +48,21 @@ function git(...args: string[]) {
   });
 }
 
-function writePlan(name: string) {
-  mkdirSync(join(repo, '.ai_logs/current'), { recursive: true });
-  writeFileSync(join(repo, '.ai_logs/current', name), '# plan');
+function projects(...entries: [slug: string, planPath: string | null][]) {
+  for (const [, planPath] of entries) {
+    if (planPath?.startsWith(root)) {
+      mkdirSync(dirname(planPath), { recursive: true });
+      writeFileSync(planPath, '# plan');
+    }
+  }
+  return JSON.stringify(entries.map(([slug, plan_path]) => ({ slug, plan_path })));
 }
 
-function run(args: string[] = [], cwd = repo) {
+function run(args: string[] = [], cwd = repo, env: Record<string, string> = {}) {
   return spawnSync('bash', [script, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { PATH: `${join(root, 'bin')}:${process.env.PATH}` },
+    env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, ...env },
   });
 }
 
@@ -66,52 +85,89 @@ describe('ai-plan', () => {
     expect(args.at(-1)).toBe(file);
   });
 
-  it('opens plan.md without an argument', () => {
-    git('init', '-q');
-    writePlan('plan.md');
+  it('opens the plan of a project given by slug, and fails for an unknown name', () => {
+    const list = projects(['p', join(root, 'somewhere/plan.md')]);
 
-    expect(run().status).toBe(0);
-    expect(opened().at(-1)).toBe(join(repo, '.ai_logs/current/plan.md'));
+    expect(run(['p'], root, { STUB_LIST: list }).status).toBe(0);
+    expect(opened().at(-1)).toBe(join(root, 'somewhere/plan.md'));
+
+    const result = run(['nope'], root, { STUB_LIST: list });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('project not found: nope');
   });
 
-  it('prefers the newest dated plan, like ai-board', () => {
-    git('init', '-q');
-    writePlan('20261101_plan.md');
-    writePlan('20261201_plan.md');
-
-    run();
-
-    expect(opened().at(-1)).toBe(join(repo, '.ai_logs/current/20261201_plan.md'));
+  it('fails for a project without a plan_path', () => {
+    expect(run(['p'], root, { STUB_LIST: projects(['p', null]) }).status).toBe(1);
+    expect(existsSync(record)).toBe(false);
   });
 
-  it("finds the main checkout's plan from a subdirectory and a worktree", () => {
+  it('prefers a file over a slug of the same name', () => {
+    writeFileSync(join(root, 'p'), '# notes');
+
+    run(['p'], root, { STUB_LIST: projects(['p', join(root, 'somewhere/plan.md')]) });
+
+    expect(opened().at(-1)).toBe('p');
+  });
+
+  it('opens the only project whose plan is in this checkout', () => {
+    git('init', '-q');
+    const list = projects(['mine', join(repo, '.ai_logs/projects/mine/plan.md')], ['other', '/elsewhere/.ai_logs/projects/o/plan.md']);
+
+    expect(run([], repo, { STUB_LIST: list }).status).toBe(0);
+    expect(opened().at(-1)).toBe(join(repo, '.ai_logs/projects/mine/plan.md'));
+  });
+
+  it("finds the main checkout's project from a subdirectory and a worktree", () => {
     git('init', '-q');
     git('commit', '-q', '--allow-empty', '-m', 'init');
-    writePlan('plan.md');
-    const expected = join(repo, '.ai_logs/current/plan.md');
+    const expected = join(repo, '.ai_logs/projects/mine/plan.md');
+    const env = { STUB_LIST: projects(['mine', expected]) };
 
     mkdirSync(join(repo, 'sub'));
-    run([], join(repo, 'sub'));
+    run([], join(repo, 'sub'), env);
     expect(opened().at(-1)).toBe(expected);
 
     const worktree = join(root, 'worktree');
     git('worktree', 'add', '-q', '-b', 'other', worktree);
-    run([], worktree);
+    run([], worktree, env);
     expect(opened().at(-1)).toBe(expected);
   });
 
-  it('explains how to set the plan when there is none', () => {
+  it('lists the slugs when several projects match', () => {
     git('init', '-q');
+    const list = projects(['a', join(repo, '.ai_logs/projects/a/plan.md')], ['b', join(repo, '.ai_logs/projects/b/plan.md')]);
 
-    const result = run();
+    const result = run([], repo, { STUB_LIST: list });
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('ln -sfn projects/<project> .ai_logs/current');
+    expect(result.stderr).toContain('ai-plan <slug>');
+    expect(result.stderr).toContain('  a\n  b');
     expect(existsSync(record)).toBe(false);
   });
 
-  it('fails on a missing file and outside a repository', () => {
-    expect(run([join(root, 'missing.md')], root).status).toBe(1);
+  it('explains how to register a project when none matches, including plans of another repository', () => {
+    git('init', '-q');
+
+    for (const list of ['[]', projects(['x', '/elsewhere/.ai_logs/projects/x/plan.md'])]) {
+      const result = run([], repo, { STUB_LIST: list });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('ai-board project add');
+    }
+    expect(existsSync(record)).toBe(false);
+  });
+
+  it('shows the error of ai-board instead of reporting no candidates', () => {
+    git('init', '-q');
+
+    for (const args of [[], ['p']]) {
+      const result = run(args, repo, { STUB_FAIL: '1' });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('database is locked');
+      expect(result.stderr).not.toContain('no project');
+    }
+  });
+
+  it('fails on a missing file path outside a repository', () => {
     expect(run([], root).status).toBe(1);
     expect(existsSync(record)).toBe(false);
   });
