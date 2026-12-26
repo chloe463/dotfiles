@@ -3,21 +3,17 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { localDate, type Project, type Task } from './ai_board_db';
+import { parseArgs, parsePlan, renderPlan, renderPullRequests, selectProjects } from './ai_board';
 import {
   classify,
   countUncheckedTestPlanItems,
   dataIfOnlyNotFound,
-  parseArgs,
-  parsePlan,
-  renderPlan,
-  renderPullRequests,
-  resolvePullRequests,
-  selectProjects,
   pullRequestsQuery,
+  resolvePullRequests,
   searchQuery,
   sinceDate,
   type PullRequest,
-} from './ai_board';
+} from './ai_board_github';
 
 function pr(overrides: Partial<PullRequest> = {}): PullRequest {
   return {
@@ -249,6 +245,7 @@ describe('pullRequestsQuery', () => {
     expect(query).toContain('pr0: repository(owner: "o", name: "r") { pullRequest(number: 1) {');
     expect(query).toContain('pr1: repository(owner: "A", name: "b.c") { pullRequest(number: 22) {');
     expect(query).not.toContain('resource(');
+    expect(query.match(/defaultBranchRef \{ name \}/g)).toHaveLength(2); // once per URL
   });
 });
 
