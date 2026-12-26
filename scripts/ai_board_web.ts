@@ -1,5 +1,6 @@
 // `ai-board serve`: a read-only view of the ai-board database and of the task PRs' state
-// on GitHub, on 127.0.0.1 only. Nothing is written to the database or to GitHub.
+// on GitHub, on 127.0.0.1 only. Requests only read. Opening the database can still create
+// the file or migrate it, as it does for the CLI. Nothing is written to GitHub.
 
 import type { Database } from 'bun:sqlite';
 import { join } from 'node:path';
@@ -9,7 +10,8 @@ import { fetchPullRequestStates, isDone, progress, urlKey, type Ball, type PrSta
 export const DEFAULT_PORT = 4747;
 const CACHE_MS = 60_000;
 const REFRESH_SECONDS = 60;
-const CSP = "default-src 'none'; style-src 'self'; script-src 'self'";
+const CSP =
+  "default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 // Everything the server needs from outside, so tests can stub it.
 export interface Deps {
@@ -85,6 +87,12 @@ function period(from: string | null, to: string | null, fullDates = false): stri
   return `${a ?? ''} → ${b ?? ''}`.trim();
 }
 
+// The date comes first when it isn't today, so yesterday's 10:42 isn't read as today's.
+function fetchTime(date: Date, now: Date): string {
+  const time = clock(date);
+  return store.localDate(date) === store.localDate(now) ? time : `${store.localDate(date).slice(5)} ${time}`;
+}
+
 const clock = (date: Date) => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 
 // ---- Data ---------------------------------------------------------------------
@@ -117,6 +125,7 @@ interface Github {
   error?: string;
   // Undefined when no PR state has ever been fetched, or there was nothing to ask for.
   fetchedAt?: Date;
+  now: Date;
 }
 
 // One GitHub query per set of PRs per minute, failures included. When a query fails,
@@ -127,7 +136,7 @@ function createGithub(deps: Deps) {
 
   return (urls: string[]): Github => {
     const now = deps.now();
-    if (urls.length === 0) return { states: new Map() };
+    if (urls.length === 0) return { states: new Map(), now };
     const key = urls.map(urlKey).sort().join('\n');
     let entry = recent.get(key);
     if (!entry || now.getTime() - entry.at >= CACHE_MS || now.getTime() < entry.at) {
@@ -146,7 +155,7 @@ function createGithub(deps: Deps) {
       states.set(urlKey(url), good?.state ?? { kind: 'unknown' });
       if (good && (!fetchedAt || good.at < fetchedAt)) fetchedAt = good.at;
     }
-    return { states, error: entry.error, fetchedAt };
+    return { states, error: entry.error, fetchedAt, now };
   };
 }
 
@@ -158,10 +167,11 @@ interface Counts {
   ai: number;
   waiting: number;
   unknown: number;
+  missing: number;
 }
 
 function countBalls(tasks: store.Task[], states: Map<string, PrState>): Counts {
-  const counts: Counts = { human: 0, ai: 0, waiting: 0, unknown: 0 };
+  const counts: Counts = { human: 0, ai: 0, waiting: 0, unknown: 0, missing: 0 };
   const seen = new Set<string>();
   for (const url of liveTasks(tasks).flatMap((task) => task.prs)) {
     if (seen.has(urlKey(url))) continue;
@@ -169,6 +179,7 @@ function countBalls(tasks: store.Task[], states: Map<string, PrState>): Counts {
     const state = states.get(urlKey(url));
     if (state?.kind === 'open') counts[state.status.ball] += 1;
     else if (state?.kind === 'unknown') counts.unknown += 1;
+    else if (state?.kind === 'missing') counts.missing += 1;
   }
   return counts;
 }
@@ -186,7 +197,7 @@ function countPills(counts: Counts, only?: Ball[]): Raw {
   const balls = (only ?? ['human', 'ai', 'waiting']).filter((ball) => counts[ball] > 0);
   return html`${balls.map((ball) => ballPill(ball, `${BALL_LABEL[ball]} ${counts[ball]}`))}${
     counts.unknown > 0 ? html`<span class="pill quiet">状態不明 ${counts.unknown}</span>` : ''
-  }`;
+  }${counts.missing > 0 ? html`<span class="pill quiet">見つからない ${counts.missing}</span>` : ''}`;
 }
 
 const prNumber = (url: string) => url.match(/\/pull\/(\d+)$/)?.[1];
@@ -229,7 +240,7 @@ function page(title: string, github: Github | undefined, crumb: Raw | undefined,
   <a class="brand" href="/">ai-board</a>
   ${crumb}
   <div class="header-end">
-    ${github?.fetchedAt ? html`<span class="updated">GitHub ${clock(github.fetchedAt)} に取得</span>` : ''}
+    ${github?.fetchedAt ? html`<span class="updated">GitHub ${fetchTime(github.fetchedAt, github.now)} に取得</span>` : ''}
     <button type="button" class="icon-button" data-theme-toggle aria-label="ダークモード切替">${toggleIcon}</button>
   </div>
 </div></header>
@@ -264,8 +275,14 @@ function indexPage(projects: ProjectData[], github: Github, now: Date): string {
     }
   }
   const mine = rows.filter((row) => row.state.status.ball === 'human');
-  const unknown = active.reduce((total, { tasks }) => total + countBalls(tasks, states).unknown, 0);
-  const others = { human: 0, ai: 0, waiting: 0, unknown: 0 };
+  const all = active.map(({ tasks }) => countBalls(tasks, states));
+  const unknown = all.reduce((total, counts) => total + counts.unknown, 0);
+  const missing = all.reduce((total, counts) => total + counts.missing, 0);
+  const others = { human: 0, ai: 0, waiting: 0, unknown, missing };
+  const incomplete = [
+    unknown > 0 && 'PR の状態を取得できていないため、分かりません',
+    missing > 0 && '一部の PR が見つかりません',
+  ].filter(Boolean);
   for (const row of rows) others[row.state.status.ball] += 1;
 
   const turn = html`<section class="card" aria-labelledby="turn">
@@ -273,7 +290,7 @@ function indexPage(projects: ProjectData[], github: Github, now: Date): string {
     <div><h1 class="title-lg" id="turn">あなたの番</h1><p class="small muted">進行中のプロジェクトの PR のうち、人が動く必要があるもの</p></div>
     <div class="pills">${countPills(others, ['ai', 'waiting'])}</div>
   </div>
-  ${mine.length === 0 ? html`<p class="empty">${unknown > 0 ? 'PR の状態を取得できていないため、分かりません' : 'あなたの番の PR はありません'}</p>` : html`<div class="scroll"><table class="w-720">
+  ${mine.length === 0 ? html`<p class="empty">${incomplete.length > 0 ? incomplete.join(' / ') : 'あなたの番の PR はありません'}</p>` : html`<div class="scroll"><table class="w-720">
     <thead><tr><th scope="col">PR</th><th scope="col">プロジェクト / タスク</th><th scope="col">状態</th><th scope="col">タイトル</th></tr></thead>
     <tbody>${mine.map(({ url, project, task, state }) => html`<tr>
       <td class="mono">${link(url, `#${state.pr.number}`)}</td>
@@ -463,8 +480,10 @@ export function createHandler(deps: Deps = defaultDeps): (req: Request) => Promi
       // The same headers as GET, without the body.
       return req.method === 'HEAD' ? new Response(null, { status: res.status, headers: res.headers }) : res;
     } catch (error) {
-      console.error(`ai-board: ${error instanceof Error ? error.message : String(error)}`);
-      return respond(500, 'internal error\n', 'text/plain; charset=utf-8');
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`ai-board: ${message}`);
+      // The refresh header lets the tab recover once the cause (a locked database, say) is gone.
+      return respond(500, `internal error: ${message}\n`, 'text/plain; charset=utf-8', { refresh: String(REFRESH_SECONDS) });
     }
   };
 }

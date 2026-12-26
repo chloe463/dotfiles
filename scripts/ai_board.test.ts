@@ -245,6 +245,7 @@ describe('pullRequestsQuery', () => {
     expect(query).toContain('pr0: repository(owner: "o", name: "r") { pullRequest(number: 1) {');
     expect(query).toContain('pr1: repository(owner: "A", name: "b.c") { pullRequest(number: 22) {');
     expect(query).not.toContain('resource(');
+    expect(query.match(/defaultBranchRef \{ name \}/g)).toHaveLength(2); // once per URL
   });
 });
 

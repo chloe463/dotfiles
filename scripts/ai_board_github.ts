@@ -1,6 +1,7 @@
 // GitHub side of ai-board: PR types, what a PR is waiting for, and the gh queries.
 
 import type { Task } from './ai_board_db';
+
 export type Ball = 'human' | 'ai' | 'waiting';
 
 export interface PullRequest {
@@ -53,8 +54,19 @@ export function classify(pr: PullRequest, defaultBranch: string, openPrs: PullRe
 // lowercased. Stored and displayed URLs keep their case.
 export const urlKey = (url: string) => url.toLowerCase();
 
-export function gh(args: string[]): string {
-  const result = Bun.spawnSync(['gh', ...args], { stderr: 'pipe' });
+// A hung gh (a dropped VPN, a wake from sleep) would block the whole process, since the
+// calls are synchronous, so each one is cut off after this long.
+export const GH_TIMEOUT_MS = 15_000;
+
+// stderr is empty when gh is killed, so a timeout gets its own message.
+function runGh(args: string[], timeoutMs: number) {
+  const result = Bun.spawnSync(['gh', ...args], { stderr: 'pipe', timeout: timeoutMs, env: process.env });
+  if (result.exitedDueToTimeout) throw new Error(`gh timed out after ${timeoutMs / 1000}s`);
+  return result;
+}
+
+export function gh(args: string[], timeoutMs = GH_TIMEOUT_MS): string {
+  const result = runGh(args, timeoutMs);
   if (result.exitCode !== 0) throw new Error(result.stderr.toString().trim() || `gh ${args[0]} failed`);
   return result.stdout.toString();
 }
@@ -78,8 +90,8 @@ export function dataIfOnlyNotFound<T>(stdout: string): T | undefined {
 
 // Like graphql(), but a field that doesn't exist resolves to null instead of
 // failing the whole query.
-function graphqlAllowingNotFound<T>(query: string): T {
-  const result = Bun.spawnSync(['gh', 'api', 'graphql', '-f', `query=${query}`], { stderr: 'pipe' });
+export function graphqlAllowingNotFound<T>(query: string, timeoutMs = GH_TIMEOUT_MS): T {
+  const result = runGh(['api', 'graphql', '-f', `query=${query}`], timeoutMs);
   const stdout = result.stdout.toString();
   if (result.exitCode === 0) return JSON.parse(stdout).data as T;
   const data = dataIfOnlyNotFound<T>(stdout);

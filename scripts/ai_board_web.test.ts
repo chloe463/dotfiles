@@ -95,9 +95,10 @@ describe('pages', () => {
   it('counts a task whose PRs are all merged as done even when it is wip, and leaves out dropped ones', async () => {
     const { handler } = setup((urls) => new Map(urls.map((url) => [key(url), { kind: 'merged' } as PrState])));
     seed((db) => {
-      store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' });
+      store.addProject(db, { slug: 'p', name: 'P', repo: 'O/Repo' });
       store.addTask(db, 'p', '1-1-1', { name: 'merged but wip', status: 'wip' });
-      store.addTaskPrs(db, 'p', '1-1-1', [pull('o/r', 1)]);
+      // Capitals in the stored URL, while the states are keyed lowercased.
+      store.addTaskPrs(db, 'p', '1-1-1', [pull('O/Repo', 1)]);
       store.addTask(db, 'p', '1-1-2', { name: 'todo' });
       store.addTask(db, 'p', '1-1-3', { name: 'dropped one', status: 'dropped' });
     });
@@ -126,6 +127,85 @@ describe('pages', () => {
     const label = (url: string) => (states.get(key(url)) as Extract<PrState, { kind: 'open' }>).status.label;
     expect(label(urls[0])).toBe('#2 のマージ待ち');
     expect(label(urls[2])).toBe('feat のマージ待ち');
+  });
+
+  it('uses the default branch of each repository, not main for all of them', () => {
+    const node = (number: number, base: string, defaultBranch: string) => ({
+      pullRequest: {
+        number, url: '', title: `t${number}`, body: '', headRefName: `h${number}`, baseRefName: base, isDraft: false,
+        reviewDecision: null, mergeable: 'MERGEABLE', state: 'OPEN', reviewRequests: { totalCount: 0 },
+        reviewThreads: { nodes: [] }, commits: { nodes: [] },
+      },
+      defaultBranchRef: { name: defaultBranch },
+    }) as never;
+    const urls = [pull('o/dev', 1), pull('o/main', 2)];
+    // Based on "develop": the default branch in o/dev, but a branch of its own in o/main.
+    const states = resolvePullRequestStates({ pr0: node(1, 'develop', 'develop'), pr1: node(2, 'develop', 'main') }, urls);
+    const label = (url: string) => (states.get(key(url)) as Extract<PrState, { kind: 'open' }>).status.label;
+    expect(label(urls[0])).toBe('マージ可');
+    expect(label(urls[1])).toBe('develop のマージ待ち');
+  });
+
+  it('tells merged, closed and missing PRs apart', () => {
+    const closed = { pullRequest: { number: 1, state: 'CLOSED' }, defaultBranchRef: { name: 'main' } } as never;
+    const states = resolvePullRequestStates(
+      { pr0: closed, pr1: { pullRequest: null, defaultBranchRef: { name: 'main' } }, pr2: null },
+      [pull('o/r', 1), pull('o/r', 2), pull('o/gone', 3)],
+    );
+    expect([...states.values()]).toEqual([{ kind: 'closed' }, { kind: 'missing' }, { kind: 'missing' }]);
+  });
+
+  it('shows closed and missing PRs, and does not say there are none when some cannot be found', async () => {
+    const urls = [pull('o/r', 1), pull('o/r', 2)];
+    const { handler } = setup(() => new Map<string, PrState>([[key(urls[0]), { kind: 'closed' }], [key(urls[1]), { kind: 'missing' }]]));
+    seed((db) => {
+      store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' });
+      store.addTask(db, 'p', '1-1-1', { name: 'a', status: 'wip' });
+      store.addTask(db, 'p', '1-1-2', { name: 'b', status: 'wip' });
+      store.addTaskPrs(db, 'p', '1-1-1', [urls[0]]);
+      store.addTaskPrs(db, 'p', '1-1-2', [urls[1]]);
+    });
+    const detail = await text(handler, '/projects/p');
+    expect(detail).toContain('クローズ');
+    expect(detail).toContain('見つからない');
+    const res = await get(handler, '/');
+    expect(res.status).toBe(200);
+    const index = await res.text();
+    expect(index).toContain('見つからない 1');
+    expect(index).toContain('一部の PR が見つかりません');
+    expect(index).not.toContain('あなたの番の PR はありません');
+    expect(index).not.toContain('オープンな PR なし');
+  });
+
+  it('leaves out the PRs of dropped tasks', async () => {
+    const dropped = pull('o/r', 9);
+    const { handler, calls } = setup((urls) => new Map(urls.map((url) => [key(url), openPr('o/r', 9)])));
+    seed((db) => {
+      store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' });
+      store.addTask(db, 'p', '1-1-1', { name: 'gone', status: 'dropped' });
+      store.addTaskPrs(db, 'p', '1-1-1', [dropped]);
+    });
+    const index = await text(handler, '/');
+    expect(calls.flat()).not.toContain(dropped);
+    expect(index).not.toContain('pr 9');
+    expect(index).toContain('オープンな PR なし');
+    expect(await text(handler, '/projects/p')).toContain('中止');
+  });
+
+  it('shows unknown PRs beside the table too, not only when the table is empty', async () => {
+    const urls = [pull('o/r', 1), pull('o/r', 2)];
+    const { handler } = setup(() => new Map<string, PrState>([[key(urls[0]), openPr('o/r', 1)]]));
+    seed((db) => {
+      store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' });
+      ['1-1-1', '1-1-2'].forEach((k, i) => {
+        store.addTask(db, 'p', k, { name: k, status: 'wip' });
+        store.addTaskPrs(db, 'p', k, [urls[i]]);
+      });
+    });
+    const index = await text(handler, '/');
+    const turn = index.slice(index.indexOf('id="turn"'), index.indexOf('</section>'));
+    expect(turn).toContain('pr 1'); // the table has a row
+    expect(turn).toContain('状態不明 1');
   });
 
   it('puts the PRs waiting for you in the table and counts the others', async () => {
@@ -169,35 +249,67 @@ describe('pages', () => {
 });
 
 describe('escaping', () => {
-  it('escapes names from the database, and links only https URLs', async () => {
-    const { handler } = setup();
+  it('escapes every value from the database and GitHub, and links only https URLs', async () => {
+    const evil = '<img src=x onerror=1>';
+    const urls = [pull('o/r', 1), pull('o/r', 2)];
+    const { handler } = setup(() => new Map<string, PrState>([
+      [key(urls[0]), openPr('o/r', 1, { title: evil })], // your turn: the title is on the index
+      [key(urls[1]), openPr('o/r', 2, { baseRefName: evil })], // waiting: the branch is in the label
+    ]));
     seed((db) => {
       store.addProject(db, {
-        slug: 'x', name: '<script>alert(1)</script>', repo: 'o/r', summary: '"><img src=x onerror=1>',
+        slug: 'x', name: '<script>alert(1)</script>', repo: 'o/r', summary: `"${evil}`,
         umbrella_issue_url: 'javascript:alert(1)',
       });
-      store.addTask(db, 'x', '1-1-1', { name: '<b>bold</b>' });
+      store.addTask(db, 'x', '1-1-1', { name: '<b>bold</b>', goal: evil, purpose: evil, status: 'wip' });
+      store.addTask(db, 'x', '1-1-2', { name: 'second', status: 'wip' });
+      store.addTaskPrs(db, 'x', '1-1-1', [urls[0]]);
+      store.addTaskPrs(db, 'x', '1-1-2', [urls[1]]);
+      store.addLog(db, 'x', { date: '2026-12-22', minutes: '5', summary: evil });
     });
-    for (const path of ['/', '/projects/x']) {
-      const body = await text(handler, path);
+    const index = await text(handler, '/');
+    const detail = await text(handler, '/projects/x');
+    for (const body of [index, detail]) {
       expect(body).not.toContain('<script>alert');
       expect(body).not.toContain('<img src=x');
-      expect(body).not.toContain('<b>bold');
       expect(body).toContain('&#60;script&#62;');
     }
-    const detail = await text(handler, '/projects/x');
+    expect(index).toContain('&#60;img src=x onerror=1&#62;'); // the PR title
+    expect(detail).toContain('&#60;b&#62;bold'); // the task name
+    expect(detail).not.toContain('<b>bold');
+    // The branch in the label, goal, purpose and the log summary, each escaped on the detail page.
+    expect(detail.match(/&#60;img src=x onerror=1&#62;/g)!.length).toBeGreaterThanOrEqual(4);
     expect(detail).not.toContain('href="javascript:');
     expect(detail).toContain('javascript:alert(1)'); // shown as text
 
     seed((db) => store.updateProject(db, 'x', { umbrella_issue_url: 'https://github.com/o/r/issues/228' }));
     expect(await text(handler, '/projects/x')).toContain('href="https://github.com/o/r/issues/228"');
+    // A quote in the URL must not end the attribute.
+    seed((db) => store.updateProject(db, 'x', { umbrella_issue_url: 'https://example.com/" onclick="alert(1)' }));
+    const quoted = await text(handler, '/projects/x');
+    expect(quoted).not.toContain('" onclick="');
+    expect(quoted).toContain('&#34; onclick=&#34;');
+  });
+
+  it('escapes the error message in the banner', async () => {
+    const { handler } = setup(() => { throw new Error('<img src=x onerror=1>'); });
+    seed((db) => {
+      store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' });
+      store.addTask(db, 'p', '1-1-1', { name: 'T' });
+      store.addTaskPrs(db, 'p', '1-1-1', [pull('o/r', 1)]);
+    });
+    const body = await text(handler, '/projects/p');
+    expect(body).not.toContain('<img src=x');
+    expect(body).toContain('&#60;img src=x onerror=1&#62;');
   });
 
   it('sends the policy with no inline style or script', async () => {
     const { handler } = setup();
     seed((db) => store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' }));
     const res = await get(handler, '/projects/p');
-    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'self'; script-src 'self'");
+    expect(res.headers.get('content-security-policy')).toBe(
+      "default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
     const body = await res.text();
     expect(body).not.toMatch(/ style=|<style|onclick=/i);
     expect(body).not.toMatch(/<script(?![^>]* src=)/);
@@ -222,6 +334,9 @@ describe('requests', () => {
     seed((db) => store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' }));
     expect((await get(handler, '/', { headers: { host: 'evil.example:4747' } })).status).toBe(403);
     expect((await get(handler, '/', { headers: { host: 'localhost:4747' } })).status).toBe(200);
+    for (const host of ['127.0.0.1.evil.example:4747', 'localhost.evil.example', 'evil-localhost']) {
+      expect((await get(handler, '/', { headers: { host } })).status).toBe(403);
+    }
     expect((await get(handler, '/', { method: 'POST' })).status).toBe(405);
     expect((await get(handler, '/projects/p', { method: 'DELETE' })).status).toBe(405);
     expect((await get(handler, '/api/projects')).status).toBe(404);
@@ -236,7 +351,7 @@ describe('requests', () => {
 describe('GitHub', () => {
   function withProject() {
     seed((db) => {
-      store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' });
+      store.addProject(db, { slug: 'p', name: 'Zebra project', repo: 'o/r' });
       store.addTask(db, 'p', '1-1-1', { name: 'T', status: 'wip' });
       store.addTaskPrs(db, 'p', '1-1-1', [pull('o/r', 1)]);
     });
@@ -250,9 +365,8 @@ describe('GitHub', () => {
       expect(res.status).toBe(200);
       const body = await res.text();
       expect(body).toContain('gh: network down');
-      expect(body).toContain('P');
-      expect(body).not.toContain('GitHub 0'); // nothing was ever fetched, so no time is shown
-      expect(body).not.toContain('に取得');
+      expect(body).toContain('Zebra project');
+      expect(body).not.toContain('に取得'); // nothing was ever fetched, so no time is shown
     }
     expect(await text(handler, '/projects/p')).toContain('状態不明');
   });
@@ -301,6 +415,44 @@ describe('header time', () => {
   });
 });
 
+describe('fetch time with a date', () => {
+  it('adds the date when the data was fetched on an earlier day', async () => {
+    let time = NOW.getTime();
+    let fail = false;
+    const { handler } = setup(
+      (urls) => {
+        if (fail) throw new Error('offline');
+        return new Map(urls.map((url) => [key(url), { kind: 'merged' } as PrState]));
+      },
+      () => new Date(time),
+    );
+    seed((db) => {
+      store.addProject(db, { slug: 'p', name: 'P', repo: 'o/r' });
+      store.addTask(db, 'p', '1-1-1', { name: 'T' });
+      store.addTaskPrs(db, 'p', '1-1-1', [pull('o/r', 1)]);
+    });
+    expect(await text(handler, '/projects/p')).toContain('GitHub 10:42 に取得');
+    fail = true;
+    time += 25 * 60 * 60 * 1000; // 11:42 the next day
+    expect(await text(handler, '/projects/p')).toContain('GitHub 12-23 10:42 に取得');
+  });
+});
+
+describe('errors', () => {
+  it('puts the message in the 500 body and refreshes, so the tab recovers', async () => {
+    const handler = createHandler({
+      openDb: () => { throw new Error('database is locked'); },
+      fetchStates: () => new Map(),
+      now: () => NOW,
+    });
+    const res = await get(handler, '/');
+    expect(res.status).toBe(500);
+    expect(res.headers.get('refresh')).toBe('60');
+    expect(res.headers.get('content-type')).toContain('text/plain');
+    expect(await res.text()).toContain('database is locked');
+  });
+});
+
 describe('period in the detail header', () => {
   it('starts with the year', async () => {
     const { handler } = setup();
@@ -342,10 +494,10 @@ describe('serve', () => {
       expect((await fetch(`http://127.0.0.1:${server.port}/`, { headers: { host: 'evil.example' } })).status).toBe(403);
 
       const proc = Bun.spawnSync(['bun', join(import.meta.dir, 'ai_board.ts'), 'serve', '--port', String(server.port)], {
-        env: { ...process.env, AI_BOARD_DB: dbFile }, stderr: 'pipe',
+        env: { ...process.env, AI_BOARD_DB: dbFile }, stderr: 'pipe', timeout: 10_000,
       });
       expect(proc.exitCode).toBe(1);
-      expect(proc.stderr.toString()).toMatch(/^ai-board: /);
+      expect(proc.stderr.toString()).toContain(`ai-board: Failed to start server. Is port ${server.port} in use?`);
     } finally {
       server.stop(true);
     }
